@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='2.4.0';
+const APP_VERSION='2.5.0';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
@@ -1231,7 +1231,7 @@ function renderVendas(){
   let cardType='Crédito';
   let quickSaleMode='package';
   const productsAvailable=()=>data.products.filter(p=>Number(p.stock||0)>0||(productHasFraction(p)&&Number(p.fractionStock||0)>0));
-  const findProduct=(term)=>{term=String(term||'').trim().toLowerCase();if(!term)return null;return productsAvailable().find(p=>String(p.name||'').toLowerCase()===term)||productsAvailable().find(p=>String(p.code||'').toLowerCase()===term)||productsAvailable().find(p=>String(p.name||'').toLowerCase().includes(term))||null};
+  const findProduct=(term)=>{term=String(term||'').trim().toLowerCase();if(!term)return null;const list=productsAvailable();const exact=list.find(p=>String(p.code||'').toLowerCase()===term)||list.find(p=>String(p.name||'').toLowerCase()===term);const matches=list.filter(p=>String(p.name||'').toLowerCase().includes(term));return exact||(matches.length===1?matches[0]:null)};
   const productOptions=()=>productsAvailable().map(p=>`<option value="${esc(p.name)}"></option>`).join('');
   const subtotal=()=>cart.reduce((s,x)=>s+Number(x.qty||0)*Number(x.price||0),0);
   const discounts=()=>cart.reduce((s,x)=>s+Number(x.discount||0),0);
@@ -1272,11 +1272,12 @@ function renderVendas(){
     if(cardBox)cardBox.hidden=payment!=='Cartão';
     if(fiadoBox)fiadoBox.hidden=payment!=='Fiado';
     if(receivedRow)receivedRow.hidden=payment==='Fiado';
+    if($('#cashShortcuts'))$('#cashShortcuts').hidden=payment!=='Dinheiro';
     if($('#cardType'))$('#cardType').value=cardType;
   };
   const addProduct=()=>{
     const p=findProduct($('#productSearch').value);
-    if(!p)return toast('Selecione um produto cadastrado.');
+    if(!p)return toast('Selecione um produto da lista ou informe o código exato.');
     const initialChoices=productSaleUnits(p);
     const initialChoice=initialChoices.find(x=>x.mode===quickSaleMode)||initialChoices[0];
     const mode=initialChoice.mode;
@@ -1290,18 +1291,18 @@ function renderVendas(){
       if(desired>Number(choice.available||0)+1e-9)return toast(`Quantidade maior que o estoque disponível (${qtyLabel(choice.available,choice.unit)}).`);
       if(current){current.qty=Number(desired.toFixed(3));current.available=choice.available;}
       else cart.push({...p,cartKey:key,stockMode:choice.mode,unit:choice.unit,available:choice.available,qty:Number(qty.toFixed(3)),price:choice.price,discount:0,discountMode:'amount',discountPercent:0});
-      $('#productSearch').value='';$('#quickQty').value=1;quickSaleMode='package';draw();
+      $('#productSearch').value='';$('#quickQty').value=1;quickSaleMode='package';draw();syncQuickUnit();if(matchMedia('(pointer: fine)').matches)$('#productSearch').focus();suggestionBox.hidden=true;
     };
     if(mode==='fraction'&&desired>Number(initialChoice.available||0)+1e-9){requestOpenPackagesForSale(p.id,desired,commit);return}
     commit();
   };
   const recentRows=data.sales.slice().reverse().slice(0,6).map((s,i)=>`<tr><td>${esc(dateBR(String(s.date||'').slice(0,10)))}</td><td>${esc(s.client||'Sem cliente')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(salePaymentLabel(s))}</td><td><div class="sale-row-actions"><button class="icon-btn" data-print-sale="${s.id}" title="Imprimir comprovante">${ic('report')}</button><button class="icon-btn" data-edit-sale="${s.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-delete-sale="${s.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('');
   $('#page').innerHTML=`<div class="pdv-layout"><section class="pdv-main">
-  <div class="pdv-welcome-strip"><div class="pdv-welcome-icon">${ic('cart')}</div><div><span>PAINEL DE ATENDIMENTO</span><h2>Caixa & Vendas</h2><p>Atendimento rápido, controle de estoque e pagamento em um só lugar.</p></div><div class="pdv-welcome-status"><span class="pdv-status-dot"></span> Pronto para vender</div></div>
+  <div class="pdv-welcome-strip"><div class="pdv-welcome-icon">${ic('cart')}</div><div><span>PAINEL DE ATENDIMENTO</span><h2>Caixa & Vendas</h2><p>Atendimento rápido, controle de estoque e pagamento em um só lugar.</p></div><div class="pdv-welcome-status">F2 Buscar · F4 Finalizar · Esc Fechar busca</div></div>
   <div class="card pdv-toolbar-card">
     <div class="pdv-toolbar-title"><div class="pdv-icon-title">${ic('cart')}</div><div><h2>01 · Nova venda</h2><p>Selecione os produtos, confira os valores e finalize o atendimento.</p></div></div>
     <div class="pdv-movement-date"><label for="saleDate">Data da venda</label><input id="saleDate" type="date" value="${today()}" max="${today()}" required><small>Selecione a data em que a venda aconteceu.</small></div><div class="pdv-product-line">
-      <label class="pdv-product-field"><span>Produto</span><div class="pdv-search pdv-search-custom"><i>${ic('report')}</i><input id="productSearch" autocomplete="off" placeholder="Buscar por nome ou código do produto..."></div><div id="productSuggestions" class="product-suggestions" hidden></div></label>
+      <label class="pdv-product-field"><span>Produto</span><div class="pdv-search pdv-search-custom"><i>${ic('report')}</i><input id="productSearch" autocomplete="off" placeholder="Buscar produto ou código de barras (F2)"></div><div id="productSuggestions" class="product-suggestions" hidden></div></label>
       <div class="pdv-quick-qty"><span>Quantidade / forma de venda</span><div class="pdv-qty-control"><input id="quickQty" aria-label="Quantidade" type="number" min="0.001" step="0.001" value="1"><select id="quickSaleUnit" aria-label="Forma de venda" class="pdv-unit-select"><option value="package">un</option></select></div><div id="quickUnitInfo" class="pdv-unit-info"></div><div id="quickFractionShortcuts" class="pdv-fraction-shortcuts" hidden><button type="button" data-fraction-qty="0.25">250 g</button><button type="button" data-fraction-qty="0.5">500 g</button><button type="button" data-fraction-qty="1">1 kg</button><button type="button" data-fraction-qty="2">2 kg</button></div></div>
       <button id="addProductBtn" class="pdv-launch-product">${ic('plus')}Lançar produto</button>
     </div>
@@ -1314,7 +1315,9 @@ function renderVendas(){
 
   <div class="card pdv-items"><div class="pdv-section-head"><div><h2>${ic('tray')} 02 · Carrinho de compras</h2><span id="pdvItemCount">0 produtos</span></div><div><button id="clearCart" class="pdv-btn subtle danger">${ic('trash')} Limpar carrinho</button></div></div><div id="pdvCart"></div><div class="pdv-note-row pdv-note-row-clean"><label><span>${ic('report')} Observações</span><input id="saleObs" placeholder="Informações adicionais sobre a venda..."></label></div></div>
 
-  <div class="card pdv-payment"><div class="pdv-section-head"><div><h2>${ic('wallet')} 03 · Forma de pagamento</h2></div></div>
+  </section>
+  <aside class="pdv-side">
+    <div class="card pdv-summary"><div class="pdv-side-title">${ic('chart')} <h2>Resumo da venda</h2></div><div class="pdv-summary-row"><span id="summaryItemCount">Subtotal (0 itens)</span><b id="pdvSubtotal">R$ 0,00</b></div><div class="pdv-summary-row red"><span>Descontos</span><b id="pdvDiscount">- R$ 0,00</b></div><div class="pdv-summary-total"><span>Total final</span><strong id="pdvTotal">R$ 0,00</strong></div>  <div class="pdv-payment"><div class="pdv-section-head"><div><h2>${ic('wallet')} Forma de pagamento</h2></div></div>
     <div class="pdv-pay-grid ${paymentDefs.length>=5?'pdv-pay-grid-five':''}">
       ${paymentDefs.map((p,i)=>`<button class="pdv-pay ${i===0?'active':''} ${p.name==='Fiado'?'fiado':''}" data-pay="${p.name}"><span>${ic(p.icon)}</span><b>${p.name}</b><small>${p.desc}</small></button>`).join('')||'<div class="small-empty">Nenhuma forma de pagamento habilitada. Ative uma opção em Configurações.</div>'}
     </div>
@@ -1323,13 +1326,13 @@ function renderVendas(){
       <div id="fiadoBox" class="pdv-fiado-box" hidden><div>${ic('users')}<div><strong>Venda fiada</strong><small>É obrigatório selecionar um cliente cadastrado.</small></div></div><label><span>Vencimento</span><input id="fiadoDue" type="date" value="${dueFromDate(today(),Math.max(1,Number(saleSettings.defaultFiadoDays||30)))}"></label></div>
     </div>
     <div class="pdv-received-row" id="receivedRow"><label><span>Valor recebido</span><input id="received" type="number" min="0" step="0.01" value="0"></label><div class="pdv-change"><span>Troco</span><strong id="pdvChange">R$ 0,00</strong></div></div>
+    <div class="pdv-cash-shortcuts" id="cashShortcuts"><button type="button" data-cash="exact">Valor exato</button>${[20,50,100].map(n=>`<button type="button" data-cash="${n}">R$ ${n}</button>`).join('')}</div>
   </div>
-  </section>
-  <aside class="pdv-side">
-    <div class="card pdv-summary"><div class="pdv-side-title">${ic('chart')} <h2>Resumo da venda</h2></div><div class="pdv-summary-row"><span id="summaryItemCount">Subtotal (0 itens)</span><b id="pdvSubtotal">R$ 0,00</b></div><div class="pdv-summary-row red"><span>Descontos</span><b id="pdvDiscount">- R$ 0,00</b></div><div class="pdv-summary-total"><span>Total final</span><strong id="pdvTotal">R$ 0,00</strong></div><button id="finishSale" class="pdv-finish">${ic('check')} Finalizar venda <b>›</b></button><button id="saveBudget" class="pdv-side-action">${ic('report')} Salvar orçamento</button><button id="printReceipt" class="pdv-side-action">${ic('report')} Imprimir comprovante</button></div>
+<button id="finishSale" class="pdv-finish">${ic('check')} Finalizar venda <kbd>F4</kbd></button><button id="saveBudget" class="pdv-side-action">${ic('report')} Salvar orçamento</button><button id="printReceipt" class="pdv-side-action">${ic('report')} Imprimir comprovante</button></div>
+  </aside></div><div class="pdv-secondary">
     <div class="card pdv-today"><div class="pdv-side-title small">${ic('chart')} <h2>Vendas de hoje</h2></div><div class="pdv-today-grid"><div><strong id="todayRevenue">${money(salesToday().reduce((s,x)=>s+Number(x.total||0),0))}</strong><small>Faturamento</small></div><div><strong id="todayCount">${salesToday().length}</strong><small>Vendas realizadas</small></div></div></div>
     <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Últimas vendas</h2></div><div class="pdv-recent-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody>${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
-  </aside></div>`;
+  </div>`;
   $('#addProductBtn').onclick=addProduct;
   const syncQuickUnit=()=>{
     const p=findProduct($('#productSearch').value),sel=$('#quickSaleUnit'),info=$('#quickUnitInfo'),shortcuts=$('#quickFractionShortcuts');
@@ -1378,6 +1381,13 @@ function renderVendas(){
   $('#productSearch').addEventListener('blur',()=>setTimeout(()=>suggestionBox.hidden=true,120));
   $('#clientSelect').onchange=e=>{selectedClient=e.target.value;draw()};
   $('#received').oninput=updateTotals;
+  $$('[data-cash]').forEach(btn=>btn.onclick=()=>{ $('#received').value=btn.dataset.cash==='exact'?grandTotal().toFixed(2):btn.dataset.cash;updateTotals(); });
+  document.onkeydown=e=>{
+    if(e.repeat||e.ctrlKey||e.altKey||e.metaKey||$('#modal')?.classList.contains('show'))return;
+    if(e.key==='F2'){e.preventDefault();$('#productSearch').focus();$('#productSearch').select();}
+    if(e.key==='F4'){e.preventDefault();$('#finishSale').click();}
+    if(e.key==='Escape'&&!suggestionBox.hidden){suggestionBox.hidden=true;$('#productSearch').blur();}
+  };
   $('#cardType').onchange=e=>{cardType=e.target.value};
   $('#clearCart').onclick=()=>{if(cart.length&&confirm('Limpar todos os itens do carrinho?')){cart=[];draw()}};
   $('#saveBudget').onclick=()=>downloadBudgetPdf(cart,selectedClient,$('#saleObs').value.trim());
@@ -1392,6 +1402,8 @@ function renderVendas(){
     if(payment==='Fiado'&&!selectedClient)return toast('Para vender fiado, selecione um cliente cadastrado.');
     if(payment==='Fiado'&&(!$('#fiadoDue').value||$('#fiadoDue').value<$('#saleDate').value))return toast('Informe o vencimento do fiado.');
 
+    if(payment==='Dinheiro'&&Number($('#received').value||0)+0.005<grandTotal())return toast('Informe um valor recebido suficiente ou use Valor exato.');
+    if(!confirm(`Confirmar venda de ${money(grandTotal())} via ${payment}?`))return;
     const snapshot=structuredClone(data);
     const oldHtml=finishBtn?.innerHTML||'';
     if(finishBtn){finishBtn.disabled=true;finishBtn.innerHTML=`${ic('clock')} Salvando venda...`;}
@@ -1443,6 +1455,7 @@ function renderVendas(){
   
   $$('[data-delete-sale]').forEach(b=>b.onclick=()=>deleteSaleRecord(b.dataset.deleteSale));
   draw();
+  if(matchMedia('(pointer: fine)').matches){$('#productSearch').focus({preventScroll:true});suggestionBox.hidden=true;}
 }
 
 function renderEstoque(){

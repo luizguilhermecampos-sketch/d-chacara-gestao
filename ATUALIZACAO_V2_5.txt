@@ -1,0 +1,2 @@
+V2.5.0 — PDV compacto
+Resumo e pagamento na coluna direita, histórico abaixo, atalhos F2/F4/Esc, valores rápidos em dinheiro e confirmação antes da venda. Busca por código/nome exato ou resultado único. Sem mudança no esquema Supabase. Pagamento dividido, permissões e desconto geral ficam para fase posterior. Faça backup antes de publicar e teste no ambiente real. 
