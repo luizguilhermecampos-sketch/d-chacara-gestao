@@ -1,0 +1,6 @@
+Versão 2.4.0 - PWA instalável
+Publique todos os arquivos e pastas na raiz do mesmo repositório, preservando a configuração Supabase. Não execute SQL nem apague armazenamento local.
+Android: Chrome > Instalar aplicativo. iOS: Safari > Compartilhar > Adicionar à Tela de Início. PC: Chrome/Edge > Instalar aplicativo.
+O service worker não armazena dados ou arquivos em cache; navegações consultam a rede. O app precisa de internet para abrir. O comportamento local já existente na v2.3.0 permanece intacto.
+Aviso de versão: ao publicar futuras versões, atualize version.json, VERSION em js/pwa.js, versão dos links de arquivos alterados e APP_VERSION quando aplicável. Finalize lançamentos antes de recarregar.
+Teste instalação, login, venda retroativa, sincronização entre PC/celular e reabertura. Não testado com banco real.

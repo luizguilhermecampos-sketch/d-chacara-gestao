@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='2.3.0';
+const APP_VERSION='2.4.0';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
