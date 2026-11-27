@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='2.5.0';
+const APP_VERSION='2.5.1';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
@@ -1329,10 +1329,10 @@ function renderVendas(){
     <div class="pdv-cash-shortcuts" id="cashShortcuts"><button type="button" data-cash="exact">Valor exato</button>${[20,50,100].map(n=>`<button type="button" data-cash="${n}">R$ ${n}</button>`).join('')}</div>
   </div>
 <button id="finishSale" class="pdv-finish">${ic('check')} Finalizar venda <kbd>F4</kbd></button><button id="saveBudget" class="pdv-side-action">${ic('report')} Salvar orçamento</button><button id="printReceipt" class="pdv-side-action">${ic('report')} Imprimir comprovante</button></div>
-  </aside></div><div class="pdv-secondary">
+  </aside></div><details class="pdv-history"><summary>Histórico de vendas e movimento de hoje</summary><div class="pdv-secondary">
     <div class="card pdv-today"><div class="pdv-side-title small">${ic('chart')} <h2>Vendas de hoje</h2></div><div class="pdv-today-grid"><div><strong id="todayRevenue">${money(salesToday().reduce((s,x)=>s+Number(x.total||0),0))}</strong><small>Faturamento</small></div><div><strong id="todayCount">${salesToday().length}</strong><small>Vendas realizadas</small></div></div></div>
     <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Últimas vendas</h2></div><div class="pdv-recent-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody>${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
-  </div>`;
+  </div></details>`;
   $('#addProductBtn').onclick=addProduct;
   const syncQuickUnit=()=>{
     const p=findProduct($('#productSearch').value),sel=$('#quickSaleUnit'),info=$('#quickUnitInfo'),shortcuts=$('#quickFractionShortcuts');

@@ -50,3 +50,36 @@ body[data-page=vendas] #page .pdv-note-row{margin-top:8px!important}
 body[data-page=vendas] #page :focus-visible{outline:2px solid #147b49;outline-offset:2px}
 @media(max-width:1050px){body[data-page=vendas] #page .pdv-layout{grid-template-columns:1fr!important}body[data-page=vendas] #page .pdv-side{position:static!important;max-height:none;overflow:visible}body[data-page=vendas] #page .pdv-secondary{grid-template-columns:1fr}}
 @media(max-width:690px){body[data-page=vendas] #page .pdv-toolbar-card .pdv-product-line{grid-template-columns:1fr!important}body[data-page=vendas] #page .pdv-welcome-status{display:none!important}body[data-page=vendas] #page .pdv-toolbar-card .pdv-launch-product{margin-top:0!important}}
+/* 2.5.1 — checkout layout */
+body[data-page=vendas] #page .pdv-layout{grid-template-columns:minmax(0,1fr) minmax(340px,35%)!important;gap:16px!important}
+body[data-page=vendas] #page .pdv-main{min-width:0;gap:12px}
+body[data-page=vendas] #page .pdv-welcome-strip{padding:9px 14px!important}
+body[data-page=vendas] #page .pdv-toolbar-card .pdv-product-line{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;align-items:start!important;gap:10px 14px!important}
+body[data-page=vendas] #page .pdv-product-field{grid-column:1/-1;min-width:0;width:100%}
+body[data-page=vendas] #page .pdv-quick-qty{grid-column:1;min-width:0;width:100%}
+body[data-page=vendas] #page .pdv-toolbar-card .pdv-launch-product{grid-column:2!important;grid-row:2;align-self:start!important;justify-self:stretch!important;width:100%!important;min-width:0!important;max-width:none!important;margin:24px 0 0!important;height:46px!important;font-size:15px!important;white-space:normal!important}
+body[data-page=vendas] #page .pdv-product-field>span,body[data-page=vendas] #page .pdv-quick-qty>span,body[data-page=vendas] #page .pdv-customer-row label>span{font-size:14px!important;line-height:18px;margin:0 0 4px!important;color:#244c39!important}
+body[data-page=vendas] #page .pdv-search{display:flex!important;align-items:center!important;gap:10px!important;width:100%!important;min-width:0!important}
+body[data-page=vendas] #page #productSearch{flex:1;min-width:0;width:100%;font-size:16px!important}
+body[data-page=vendas] #page .pdv-qty-control{display:flex!important;min-width:0;max-width:100%;align-items:center}
+body[data-page=vendas] #page .pdv-qty-control input{width:68px!important;min-width:0!important;flex:0 0 68px;padding:0!important}
+body[data-page=vendas] #page .pdv-qty-control select{min-width:0!important;width:0!important;flex:1!important;font-size:14px!important}
+body[data-page=vendas] #page .pdv-unit-info{font-size:13px!important;min-height:0;margin:4px 0 0!important}
+body[data-page=vendas] #page .pdv-customer-row{grid-template-columns:minmax(0,1fr) auto minmax(0,.65fr)!important;gap:8px!important;margin-top:10px!important;align-items:end!important}
+body[data-page=vendas] #page .pdv-customer-row>*{min-width:0}
+body[data-page=vendas] #page .pdv-customer-row input,body[data-page=vendas] #page .pdv-customer-row select{font-size:14px!important}
+body[data-page=vendas] #page .pdv-movement-date{margin:6px 0 10px!important;gap:8px}
+body[data-page=vendas] #page .pdv-movement-date small{display:none}
+body[data-page=vendas] #page .pdv-items{min-height:200px;display:flex;flex-direction:column}
+body[data-page=vendas] #page #pdvCart{flex:1;min-width:0;display:flex;flex-direction:column}
+body[data-page=vendas] #page .pdv-empty-cart{flex:1;display:flex!important;align-items:center;justify-content:center;gap:8px;min-height:100px!important;border:1px dashed #ccddd1;border-radius:10px;color:#526b5c;font-size:15px!important;background:#f7faf7}
+body[data-page=vendas] #page .pdv-side{overflow:visible;max-height:none;top:76px!important}
+body[data-page=vendas] #page .pdv-summary-row,body[data-page=vendas] #page .pdv-pay b,body[data-page=vendas] #page .pdv-received-row label>span{font-size:14px!important}
+body[data-page=vendas] #page .pdv-summary-total strong{font-size:38px!important}
+body[data-page=vendas] #page .pdv-pay{min-height:52px!important}
+body[data-page=vendas] #page .pdv-finish{height:50px!important;font-size:16px!important}
+body[data-page=vendas] #page .pdv-side-action{font-size:13px!important}
+body[data-page=vendas] #page .pdv-history{margin-top:14px;border:1px solid #d5e1d4;border-radius:12px;background:#fff;padding:12px 16px}
+body[data-page=vendas] #page .pdv-history>summary{cursor:pointer;font-size:15px;font-weight:700;color:#204e36}
+@media(max-width:1050px){body[data-page=vendas] #page .pdv-layout{grid-template-columns:minmax(0,1fr)!important}body[data-page=vendas] #page .pdv-side{position:static!important}}
+@media(max-width:690px){body[data-page=vendas] #page .pdv-toolbar-card .pdv-product-line{grid-template-columns:minmax(0,1fr)!important}body[data-page=vendas] #page .pdv-toolbar-card .pdv-launch-product{grid-column:1!important;grid-row:auto;margin:0!important}body[data-page=vendas] #page .pdv-customer-row{grid-template-columns:minmax(0,1fr)!important}body[data-page=vendas] #page .pdv-pay-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
