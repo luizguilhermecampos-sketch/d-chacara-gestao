@@ -35,12 +35,13 @@ button{cursor:pointer}
 .eye-btn:hover{background:#eff5f1}
 .eye-btn svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8}
 .login-options{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:-2px 0 18px}
-.remember{display:flex;align-items:center;gap:8px;color:#3d5046;font-size:11px;cursor:pointer}
+.remember{display:flex;align-items:center;gap:8px;color:#2f4339;font-size:12px;font-weight:700;cursor:pointer}
 .remember input{position:absolute;opacity:0}
 .checkmark{width:18px;height:18px;border:1px solid #7d9186;border-radius:4px;background:#fff;position:relative;flex:none}
 .remember input:checked+.checkmark{background:#0a7548;border-color:#0a7548}
 .remember input:checked+.checkmark:after{content:"";position:absolute;left:5px;top:2px;width:5px;height:9px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
-.forgot{border:0;background:transparent;color:#0b7147;font-size:11px;font-weight:700;text-decoration:underline;padding:0}
+.forgot{border:0;background:transparent;color:#0b7147;font-size:12px;font-weight:800;text-decoration:underline;padding:0}
+.login-help{margin:-6px 0 16px;color:#6a7c73;font-size:11px;line-height:1.4}
 .login-submit{width:100%;height:52px;border:0;border-radius:9px;background:linear-gradient(90deg,#087747,#00683d);color:#fff;font-size:17px;font-weight:850;display:flex;align-items:center;justify-content:center;position:relative;box-shadow:0 12px 22px rgba(4,100,59,.18)}
 .login-submit:hover{filter:brightness(1.04)}
 .login-submit svg{position:absolute;right:18px;width:19px;height:19px;fill:none;stroke:#fff;stroke-width:2}
@@ -73,5 +74,20 @@ button{cursor:pointer}
   .login-page{grid-template-columns:1fr}.login-visual{min-height:43vh;background-position:center top}.login-side{min-height:auto;padding:28px}.login-card{width:min(620px,100%)}.login-topline{display:none}
 }
 @media(max-width:620px){
-  .login-side{padding:15px}.login-card{padding:24px 20px;border-radius:20px}.login-copy h1{font-size:29px}.login-secondary-actions{grid-template-columns:1fr}.security-strip{grid-template-columns:34px 1fr}.security-brand{display:none}.product-name{margin-left:0}.login-options{align-items:flex-start;flex-direction:column}.login-visual{min-height:34vh}
+  .login-side{padding:0 0 18px;background:linear-gradient(180deg,#0d2d20 0%,#dfe7dd 24%,#eef3ea 100%)}
+  .login-visual{min-height:26vh;background-position:center top}
+  .login-card{padding:22px 18px 20px;border-radius:24px 24px 0 0;margin-top:-22px;border-bottom-left-radius:0;border-bottom-right-radius:0;box-shadow:0 18px 38px rgba(9,54,35,.18)}
+  .login-copy{margin-top:20px}
+  .login-copy h1{font-size:29px}
+  .login-copy p{font-size:17px;line-height:1.45}
+  .login-secondary-actions{grid-template-columns:1fr}
+  .security-strip{grid-template-columns:34px 1fr}
+  .security-brand{display:none}
+  .product-name{margin-left:0;font-size:15px}
+  .field>span{font-size:13px}
+  .field-control{height:56px}
+  .field-control input{font-size:18px}
+  .remember,.forgot,.login-help,.login-msg{font-size:13px}
+  .login-submit{height:54px;font-size:18px}
+  .login-options{align-items:flex-start;flex-direction:column;gap:10px}
 }

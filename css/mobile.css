@@ -478,3 +478,50 @@ button,input,select,textarea{font:inherit}
   .hero{min-height:110px!important}
   .modal-card{max-height:88dvh!important}
 }
+
+
+/* ---------- Melhorias do menu lateral no celular ---------- */
+@media (max-width:1100px){
+  .sidebar{
+    width:min(88vw,340px)!important;
+    padding:18px 14px 20px!important;
+  }
+  .sidebar .side-brand{
+    display:flex!important;
+    align-items:center!important;
+    gap:12px!important;
+    padding:6px 54px 16px 8px!important;
+  }
+  .sidebar .side-brand > div:not(.side-logo),
+  .sidebar .side-sub,
+  .sidebar .nav span,
+  .sidebar .side-foot{
+    display:block!important;
+  }
+  .sidebar .side-sub{
+    padding:0 8px 14px!important;
+    font-size:12px!important;
+  }
+  .sidebar .nav{
+    display:grid!important;
+    grid-template-columns:1fr!important;
+    gap:8px!important;
+  }
+  .sidebar .nav a{
+    justify-content:flex-start!important;
+    align-items:center!important;
+    gap:12px!important;
+    padding:11px 12px!important;
+    font-size:13px!important;
+    border-radius:14px!important;
+  }
+  .sidebar .nav i{
+    width:34px!important;
+    height:34px!important;
+    margin:0!important;
+  }
+  .sidebar .nav span{
+    white-space:normal!important;
+    line-height:1.25!important;
+  }
+}

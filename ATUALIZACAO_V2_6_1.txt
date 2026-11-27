@@ -1,0 +1,2 @@
+AgroGestão 2.6.1 — Login e menu mobile
+Menu lateral do celular volta a exibir os nomes das opções quando aberto. Login ajustado para permitir que o navegador ofereça salvar a senha com segurança, com preenchimento melhorado de login e senha quando suportado. Visual do login mobile ficou mais legível e compacto. Nenhum SQL necessário. Faça backup e publique os arquivos; teste login e navegação no celular.

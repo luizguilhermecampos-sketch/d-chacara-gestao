@@ -1,4 +1,4 @@
-/* 2.6.0: network only. Never cache Supabase, credentials or business records. */
+/* 2.6.1: network only. Never cache Supabase, credentials or business records. */
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', event => {

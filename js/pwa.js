@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '2.6.0';
+  const VERSION = '2.6.1';
   let promptEvent = null;
   const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   const panel = document.createElement('aside');
