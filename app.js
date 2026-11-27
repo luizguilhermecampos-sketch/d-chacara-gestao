@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='2.5.1';
+const APP_VERSION='2.6.0';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
@@ -808,55 +808,37 @@ function photoPicker(initial='',done){
   if(photo)box.dataset.photoReady='true';
   done(photo);
 }
+let homePeriod='month', homeCategory='', homeDay='';
+function homeModel(sales,expenses,products,start,end){
+  const dates=[]; for(let d=new Date(start+'T12:00:00');isoDay(d)<=end;d.setDate(d.getDate()+1))dates.push({date:isoDay(d),value:0,count:0});
+  const days=new Map(dates.map(d=>[d.date,d])), cats=new Map(), productMap=new Map(products.map(p=>[p.id,p]));
+  const rows=sales.filter(s=>days.has(String(s.date||'').slice(0,10)));
+  const add=(name,value,line)=>{if(!cats.has(name))cats.set(name,{name,value:0,products:new Map()});const c=cats.get(name);c.value+=value;if(line){const n=line.name||productMap.get(line.productId)?.name||'Produto sem nome';c.products.set(n,(c.products.get(n)||0)+value)}};
+  let total=0;for(const s of rows){const value=Number(s.total||0),d=days.get(String(s.date).slice(0,10));d.value+=value;d.count++;total+=value;let allocated=0;for(const l of s.lines||[]){const v=analyticsSaleRevenue(l);add(productMap.get(l.productId)?.category||'Sem categoria',v,l);allocated+=v}if(Math.abs(value-allocated)>0.005)add('Ajustes / sem detalhamento',value-allocated)}
+  return {dates,rows,total,expenses:expenses.filter(e=>days.has(String(e.date||'').slice(0,10))).reduce((a,e)=>a+Number(e.value||0),0),cats:[...cats.values()].sort((a,b)=>b.value-a.value)};
+}
 function renderDashboard(){
-  const todaySales = data.sales.filter(s=>(s.date||'').slice(0,10)===today()).reduce((a,b)=>a+Number(b.total||0),0);
-  const monthKey=today().slice(0,7);
-  const totalSales = data.sales.filter(s=>(s.date||'').slice(0,7)===monthKey).reduce((a,b)=>a+Number(b.total||0),0);
-  const totalExpenses = data.expenses.filter(e=>(e.date||'').slice(0,7)===monthKey).reduce((a,b)=>a+Number(b.value||0),0);
-  // comparação: ontem e o mesmo trecho do mês passado (dia 1 até o mesmo dia)
-  const yDate=new Date();yDate.setDate(yDate.getDate()-1);const yKey=isoDay(yDate);
-  const yesterdaySales=data.sales.filter(s=>(s.date||'').slice(0,10)===yKey).reduce((a,b)=>a+Number(b.total||0),0);
-  const pmDate=new Date();pmDate.setDate(1);pmDate.setMonth(pmDate.getMonth()-1);
-  const pmStart=isoDay(pmDate);const pmLast=new Date(pmDate.getFullYear(),pmDate.getMonth()+1,0).getDate();
-  const pmEnd=`${pmStart.slice(0,8)}${String(Math.min(new Date().getDate(),pmLast)).padStart(2,'0')}`;
-  const inPm=v=>{const d=String(v||'').slice(0,10);return d>=pmStart&&d<=pmEnd};
-  const prevMonthSales=data.sales.filter(s=>inPm(s.date)).reduce((a,b)=>a+Number(b.total||0),0);
-  const prevMonthExpenses=data.expenses.filter(e=>inPm(e.date)).reduce((a,b)=>a+Number(b.value||0),0);
-  const lowProducts = data.products.filter(p=>+p.stock<=+p.min);
-  const pendingDebts = data.debts.filter(d=>d.status!=='Pago');
-  const d = dailySales().slice(-30);
-  const latestSalesRows = data.sales.slice().reverse().slice(0,5).map((s,i)=>`<tr><td>${esc(String(s.id).slice(-4))}</td><td>${esc(dateBR(s.date))}</td><td>${esc(s.client||'-')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(s.payment||'-')}</td><td>${badge('Concluída')}</td></tr>`);
-  const lowStockRows = lowProducts.slice(0,5).map(p=>`<tr><td>${p.photo?`<div class="product-cell"><img class="thumb" src="${p.photo}"><span>${esc(p.name)}</span></div>`:esc(p.name)}</td><td class="txt-warn">${esc(productStockSummary(p))}</td><td>${qtyLabel(p.min,productUnit(p))}</td></tr>`);
-  const debtRows = pendingDebts.slice(0,5).map(d=>`<tr><td>${esc(clientName(d.clientId))}</td><td>${money(d.balance)}</td><td>${esc(dateBR(d.due))}</td><td><span class="days-pill">${d.due?Math.max(0,Math.ceil((new Date(d.due+'T23:59:59')-new Date())/86400000))+' dias':'-'}</span></td></tr>`);
-  $('#page').innerHTML=`
-  <div class="grid kpis kpis-home">
-    <article class="card hover stat-home"><div class="stat-icon green">${ic('cart')}</div><div class="stat-copy"><small>Vendas do Dia</small><strong>${money(todaySales)}</strong>${deltaTag(todaySales,yesterdaySales,'vs ontem')}<div class="trend neutral">Atualizado automaticamente</div></div><div class="stat-spark"></div></article>
-    <article class="card hover stat-home"><div class="stat-icon deep">${ic('chart')}</div><div class="stat-copy"><small>Faturamento do Mês</small><strong>${money(totalSales)}</strong>${deltaTag(totalSales,prevMonthSales,'vs mês passado')}<div class="trend neutral">Acumulado das vendas</div></div><div class="stat-spark"></div></article>
-    <article class="card hover stat-home"><div class="stat-icon gold">${ic('box')}</div><div class="stat-copy"><small>Produtos em Baixo Estoque</small><strong>${lowProducts.length}</strong><div class="trend ${lowProducts.length?'warn':'neutral'}">${lowProducts.length?'Itens que exigem reposição':'Estoque sem alertas'}</div></div><div class="stat-alert">${lowProducts.length?'!':''}</div></article>
-    <article class="card hover stat-home danger-card"><div class="stat-icon rose">${ic('wallet')}</div><div class="stat-copy"><small>Despesas do Mês</small><strong>${money(totalExpenses)}</strong>${deltaTag(totalExpenses,prevMonthExpenses,'vs mês passado',true)}<div class="trend neutral">Total lançado no período</div></div><div class="stat-line"></div></article>
-  </div>
-  <div class="grid home-main-grid">
-    <div class="card sales-chart-card">
-      <div class="section-head home-head"><div><h2>Vendas nos Últimos 30 Dias</h2></div><button class="period-chip">Últimos 30 dias</button></div>
-      ${d.length?chart(d.map(x=>x[1]),d.map(x=>x[0]),'Vendas'):'<div class="dashboard-empty-chart"><div class="empty-chart-icon">'+ic('chart')+'</div><strong>Nenhuma venda registrada</strong><span>O gráfico será preenchido automaticamente após as primeiras vendas.</span></div>'}
-    </div>
-    <div class="card mix-card">
-      <div class="section-head home-head"><div><h2>Mix de Categorias (Vendas)</h2></div><button class="period-chip">Este mês</button></div>
-      ${data.sales.length?donut():'<div class="dashboard-empty-chart compact"><div class="empty-chart-icon">'+ic('chart')+'</div><strong>Sem vendas por categoria</strong><span>As categorias aparecerão após registrar vendas.</span></div>'}
-    </div>
-    <aside class="card quick-home-card">
-      <div class="section-head"><div><h2>Ações Rápidas</h2></div></div>
-      <a class="quick-home-btn featured" href="vendas.html"><span class="qicon">${ic('cart')}</span><span>Nova Venda</span><b>›</b></a>
-      <a class="quick-home-btn" href="estoque.html"><span class="qicon">${ic('box')}</span><span>Cadastrar Produto</span><b>›</b></a>
-      <a class="quick-home-btn" href="despesas.html"><span class="qicon">${ic('wallet')}</span><span>Lançar Despesa</span><b>›</b></a>
-      <a class="quick-home-btn" href="clientes.html"><span class="qicon">${ic('users')}</span><span>Consultar Cliente</span><b>›</b></a>
-    </aside>
-  </div>
-  <div class="grid three home-tables-grid">
-    <div class="card data-card"><div class="section-head data-head"><div><h2>Últimas Vendas</h2></div><a href="vendas.html">Ver todas →</a></div>${latestSalesRows.length?table(['#','Data','Cliente','Itens','Total','Pagamento','Status'],latestSalesRows):'<div class="small-empty">Nenhuma venda registrada.</div>'}</div>
-    <div class="card data-card"><div class="section-head data-head"><div><h2>Produtos em Baixo Estoque</h2></div><a href="estoque.html">Ver todos →</a></div>${lowStockRows.length?table(['Produto','Estoque','Mínimo'],lowStockRows):'<div class="small-empty">Nenhum produto em baixo estoque.</div>'}</div>
-    <div class="card data-card"><div class="section-head data-head"><div><h2>Fiados Pendentes</h2></div><a href="fiados.html">Ver todos →</a></div>${debtRows.length?table(['Cliente','Valor','Vencimento','Prazo'],debtRows):'<div class="small-empty">Nenhum fiado pendente.</div>'}</div>
-  </div>`
+ const end=today(), now=new Date(end+'T12:00:00'), from=new Date(now);if(homePeriod==='month')from.setDate(1);else from.setDate(from.getDate()-Number(homePeriod)+1);const start=isoDay(from), prev=previousRange(start,end);
+ const m=homeModel(data.sales,data.expenses,data.products,start,end), p=homeModel(data.sales,data.expenses,data.products,prev.start,prev.end);
+ const todaySales=m.dates.at(-1)?.value||0, low=data.products.filter(x=>Number(x.stock||0)<=Number(x.min||0)).sort((a,b)=>Number(a.stock||0)-Number(b.stock||0)), debts=data.debts.filter(d=>d.status!=='Pago'&&Number(d.balance||0)>0).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')), late=debts.filter(d=>d.due&&d.due<end);
+ const max=Math.max(1,...m.dates.map(d=>d.value)), raw=max/4, power=10**Math.floor(Math.log10(raw)), step=([1,2,2.5,5,10].find(n=>n*power>=raw)||10)*power, top=step*4;
+ const avg=m.total/m.dates.length, selected=m.dates.find(d=>d.date===homeDay)||m.dates.at(-1), best=m.dates.reduce((a,b)=>a.value>=b.value?a:b);
+ const cat=m.cats.find(c=>c.name===homeCategory);const pct=v=>m.total?`${(v/m.total*100).toLocaleString('pt-BR',{maximumFractionDigits:1})}%`:'—';
+ const stat=(icon,label,value,sub,tone='green')=>`<article class="card dh-kpi"><span class="stat-icon ${tone}">${ic(icon)}</span><div><small>${label}</small><strong>${value}</strong><div class="dh-sub">${sub}</div></div></article>`;
+ const latest=data.sales.slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))).slice(0,5).map(s=>`<tr><td>${esc(dateBR(s.date))}</td><td>${esc(s.client||'Consumidor final')}</td><td>${money(s.total)}</td><td>${esc(s.payment||'-')}</td></tr>`);
+ const stockRows=low.slice(0,5).map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(productStockSummary(x))}</td><td>${qtyLabel(x.min,productUnit(x))}</td></tr>`);
+ const debtRows=debts.slice(0,5).map(d=>`<tr><td>${esc(clientName(d.clientId))}</td><td>${money(d.balance)}</td><td>${esc(dateBR(d.due))}</td><td>${badge(d.due&&d.due<end?'Vencido':'Em dia')}</td></tr>`);
+ $('#page').innerHTML=`<div class="dh-dashboard">
+ <div class="dh-toolbar"><div><h2>Visão geral da loja</h2><span>${dateBR(start)} – ${dateBR(end)}</span></div><div class="dh-period" aria-label="Período">${[['month','Este mês'],['7','7 dias'],['30','30 dias'],['90','90 dias']].map(([v,l])=>`<button type="button" data-home-period="${v}" aria-pressed="${homePeriod===v}">${l}</button>`).join('')}</div></div>
+ <div class="dh-kpis">${stat('cart','Vendas de hoje',money(todaySales),'Dia atual')}${stat('chart','Faturamento',money(m.total),deltaTag(m.total,p.total,'vs período anterior'))}${stat('receipt','Ticket médio',m.rows.length?money(m.total/m.rows.length):'—',`${m.rows.length} vendas no período`)}${stat('wallet','Despesas',money(m.expenses),deltaTag(m.expenses,p.expenses,'vs período anterior',true),'rose')}${stat('credit','Fiados vencidos',money(late.reduce((a,d)=>a+Number(d.balance||0),0)),`${late.length} pendências · situação atual`,'rose')}${stat('box','Estoque baixo',String(low.length),`${low.filter(x=>Number(x.stock||0)<=0).length} sem embalagem fechada`,'gold')}</div>
+ <div class="dh-actions"><a href="vendas.html">${ic('cart')} Nova venda</a><a href="estoque.html">${ic('box')} Cadastrar produto</a><a href="despesas.html">${ic('wallet')} Lançar despesa</a><a href="clientes.html">${ic('users')} Consultar cliente</a></div>
+ <div class="dh-charts"><section class="card dh-chart"><div class="dh-heading"><div><h2>Evolução das vendas</h2><span>Faturamento diário · clique ou passe o mouse</span></div><b>${money(m.total)}</b></div><div class="dh-insights"><span>Média diária <b>${money(avg)}</b></span><span>Melhor dia <b>${best.value>0?dateBR(best.date):'—'}</b></span><span class="dh-key"><i></i> Média</span></div><div class="dh-plot"><div class="dh-axis">${[4,3,2,1,0].map(n=>`<span>${(n*step).toLocaleString('pt-BR',{maximumFractionDigits:2})}</span>`).join('')}</div><div class="dh-bars"><div class="dh-average" style="bottom:${Math.max(0,Math.min(100,avg/top*100))}%"></div>${m.dates.map((d,i)=>`<button type="button" class="dh-bar ${d.date===selected.date?'active':''} ${d.value===best.value&&d.value>0?'best':''}" data-home-day="${i}" aria-label="${dateBR(d.date)}: ${money(d.value)}, ${d.count} vendas" title="${dateBR(d.date)} · ${money(d.value)} · ${d.count} vendas"><i style="height:${Math.max(0,d.value/top*100)}%"></i></button>`).join('')}</div></div><div class="dh-x"><span>${dateBR(start).slice(0,5)}</span><span>${dateBR(m.dates[Math.floor(m.dates.length/2)].date).slice(0,5)}</span><span>${dateBR(end).slice(0,5)}</span></div><div class="dh-detail" id="dhDay" aria-live="polite"><span>${dateBR(selected.date)}</span><strong>${money(selected.value)}</strong><span>${selected.count} vendas</span></div></section>
+ <section class="card dh-chart"><div class="dh-heading"><div><h2>Vendas por categoria</h2><span>Participação no faturamento · selecione uma categoria</span></div><b>${money(m.total)}</b></div><div class="dh-cats">${m.cats.length?m.cats.map((c,i)=>`<button type="button" data-home-cat="${i}" aria-pressed="${c===cat}" class="dh-cat"><span><b>${esc(c.name)}</b><small>${money(c.value)} · ${pct(c.value)}</small></span><i><em style="width:${Math.max(0,Math.min(100,m.total?c.value/m.total*100:0))}%;background:${['#23854f','#d4a21c','#397b9b','#6a8b69','#98764c'][i%5]}"></em></i></button>`).join(''):'<div class="small-empty">Sem vendas no período.</div>'}</div><div class="dh-detail dh-cat-detail">${cat?`<strong>${esc(cat.name)}</strong><button type="button" id="dhClear">Limpar</button><div>${[...cat.products].sort((a,b)=>b[1]-a[1]).slice(0,5).map(([n,v])=>`<p>${esc(n)} <b>${money(v)}</b></p>`).join('')||'Sem detalhamento por produto.'}</div>`:'<span>Selecione uma categoria para visualizar seus principais produtos.</span>'}</div></section></div>
+ <div class="dh-tables">${[['Últimas vendas','vendas.html',['Data','Cliente','Total','Pgto.'],latest],['Estoque prioritário','estoque.html',['Produto','Saldo','Mínimo'],stockRows],['Fiados pendentes','fiados.html',['Cliente','Saldo','Vencimento','Status'],debtRows]].map(([title,href,heads,rows])=>`<section class="card"><div class="dh-heading"><h2>${title}</h2><a href="${href}">Ver todos →</a></div>${table(heads,rows)}</section>`).join('')}</div></div>`;
+ $$('[data-home-period]').forEach(b=>b.onclick=()=>{homePeriod=b.dataset.homePeriod;homeCategory='';homeDay='';renderDashboard()});
+ const showDay=d=>{$('#dhDay').innerHTML=`<span>${dateBR(d.date)}</span><strong>${money(d.value)}</strong><span>${d.count} vendas</span>`};
+ $$('[data-home-day]').forEach(b=>{const d=m.dates[Number(b.dataset.homeDay)];b.onpointerenter=()=>showDay(d);b.onfocus=()=>showDay(d);b.onclick=()=>{homeDay=d.date;$$('[data-home-day]').forEach(x=>x.classList.toggle('active',x===b));showDay(d)};b.onpointerleave=()=>showDay(m.dates.find(x=>x.date===homeDay)||selected)});
+ $$('[data-home-cat]').forEach(b=>b.onclick=()=>{const n=m.cats[Number(b.dataset.homeCat)].name;homeCategory=homeCategory===n?'':n;renderDashboard()});if($('#dhClear'))$('#dhClear').onclick=()=>{homeCategory='';renderDashboard()};
 }
 function salePaymentLabel(s){return s?.payment||'-'}
 function saleFinancialStatus(s){if(!s)return'-';if(s.payment!=='Fiado')return 'Recebida';return s.financialStatus||'Em aberto'}

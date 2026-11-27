@@ -1,0 +1,2 @@
+AgroGestão 2.6.0 — Dashboard
+Filtro único: mês atual, 7, 30 ou 90 dias. Vendas de hoje, estoque e fiados vencidos são indicadores de situação atual. Categorias usam o mesmo período e os valores líquidos das linhas; diferenças para o total da venda aparecem em Ajustes / sem detalhamento. Dias sem vendas são incluídos. Clique nas barras ou categorias para ver detalhes. Nenhum SQL necessário. PDV 2.5.1 preservado. Faça backup e publique os arquivos; confira os valores com os relatórios e teste em PC/celular.
