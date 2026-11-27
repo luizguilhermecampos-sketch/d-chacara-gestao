@@ -1,0 +1,8 @@
+D CHÁCARA — v2.3.0 — 27/11/2026
+- Data da venda selecionável; padrão hoje; edição de venda existente; data refletida em relatórios e fiados.
+- Fiado manual com data de origem; recebimento e despesas com validação de data. Entradas já tinham data editável.
+- Verificação de versão do Supabase a cada 20 segundos, ao retornar à aba e ao recuperar conexão. Clique no indicador para atualizar quando houver formulário em uso. Dados pendentes não são descartados automaticamente. Conflito permite exportar cópia local para conferência; não restaure o backup integral por cima da nuvem sem reconciliar.
+- URLs de JS/CSS versionadas; removida leitura duplicada na inicialização.
+- Sem alteração SQL; não execute novamente SUPABASE_EXECUTAR_ANTES.sql para esta atualização.
+- Antes de publicar, exporte backup em Configurações (em dispositivo sincronizado). Substitua arquivos do repositório mantendo as pastas js/ e css/. Teste com venda de pequeno valor, data anterior, edição, fiado e dois dispositivos. Não limpe dados locais se houver pendências.
+- Teste de sintaxe JavaScript realizado; conexão real, navegador e publicação não testados neste ambiente. PWA deixado para etapa posterior.

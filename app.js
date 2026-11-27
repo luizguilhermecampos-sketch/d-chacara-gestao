@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='1.25';
+const APP_VERSION='2.3.0';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
@@ -19,26 +19,36 @@ const PENDING_KEY='dchacara_pending_sync_v2';
 let cloudReady=false, cloudTimer=null, cloudSaving=false, cloudPending=false, cloudStatus='loading';
 let cloudVersion=localStorage.getItem(VERSION_KEY)||'';
 let cloudConflict=false, conflictToastShown=false;
+let localRevision=0, lastCloudCheck=null, refreshBusy=false, userInteracted=false;
+const OWNER_KEY='dchacara_pending_owner_v3';
+const tabOwner=Date.now()+'-'+Math.random();
 
 const updateCloudBadge=()=>{
   const el=document.querySelector('#cloudStatus');if(!el)return;
   el.className='cloud-status '+cloudStatus;
-  el.innerHTML=cloudStatus==='online'?'● Online':cloudStatus==='syncing'?'● Sincronizando':cloudStatus==='pending'?'● Pendente':cloudStatus==='conflict'?'● Conflito — atualize':'● Offline';
+  el.title=(lastCloudCheck?'Último contato: '+lastCloudCheck.toLocaleString('pt-BR')+'. ':'')+'Clique para sincronizar';
+  el.innerHTML=cloudStatus==='stale'?'● Atualização disponível':cloudStatus==='loading'?'● Conectando':cloudStatus==='online'?'● Online':cloudStatus==='syncing'?'● Sincronizando':cloudStatus==='pending'?'● Pendente':cloudStatus==='conflict'?'● Conflito — atualize':'● Offline';
 };
-const setPending=()=>{localStorage.setItem(PENDING_KEY,'1'); if(!cloudConflict){cloudStatus='pending';updateCloudBadge();}};
+const setPending=()=>{localRevision++;localStorage.setItem(OWNER_KEY,tabOwner);localStorage.setItem(PENDING_KEY,'1'); if(!cloudConflict){cloudStatus='pending';updateCloudBadge();}};
 const clearPending=version=>{
   localStorage.removeItem(PENDING_KEY);
+  localStorage.removeItem(OWNER_KEY);
   if(version){cloudVersion=version;localStorage.setItem(VERSION_KEY,version);}
 };
+const canonicalJSON=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
 const hasPending=()=>localStorage.getItem(PENDING_KEY)==='1';
 
 function saveLocalCache(markPending=true){
   try{
+    if(hasPending()&&localStorage.getItem(OWNER_KEY)&&localStorage.getItem(OWNER_KEY)!==tabOwner){
+      cloudConflict=true;cloudStatus='conflict';updateCloudBadge();
+      return false;
+    }
     const cache=structuredClone(data);
     // URLs do Storage são leves e permanecem no cache. Base64 é removido para não estourar o localStorage.
     (cache.products||[]).forEach(p=>{if(typeof p.photo==='string'&&p.photo.startsWith('data:'))p.photo=''});
     localStorage.setItem(KEY,JSON.stringify(cache));
-    if(markPending)setPending();
+    if(markPending){if(cloudVersion)localStorage.setItem(VERSION_KEY,cloudVersion);setPending();}
     return true;
   }catch(err){
     console.warn('Cache local não pôde ser atualizado:',err);
@@ -47,9 +57,12 @@ function saveLocalCache(markPending=true){
 }
 
 async function writeCloudState(force=false){
+  if(!force&&hasPending()&&localStorage.getItem(OWNER_KEY)&&localStorage.getItem(OWNER_KEY)!==tabOwner)return false;
+  const revision=localRevision;
   const payload=structuredClone(data);
   const stamp=new Date().toISOString();
   let query=sb.from('app_state').update({payload,updated_at:stamp}).eq('id','main');
+  if(!force&&!cloudVersion)throw new Error('Versão da nuvem desconhecida; sincronize antes de salvar.');
   if(!force&&cloudVersion)query=query.eq('updated_at',cloudVersion);
   const {data:row,error}=await query.select('updated_at').maybeSingle();
   if(error)throw error;
@@ -59,7 +72,7 @@ async function writeCloudState(force=false){
     updateCloudBadge();
     if(!conflictToastShown){
       conflictToastShown=true;
-      toast('Os dados foram alterados em outro computador. Suas mudanças locais foram preservadas, mas não sobrescreveram a nuvem. Atualize a página e confira os dados antes de tentar novamente.');
+      if(document.querySelector('#toast'))toast('Os dados foram alterados em outro computador. Suas mudanças locais foram preservadas, mas não sobrescreveram a nuvem. Atualize a página e confira os dados antes de tentar novamente.');
     }
     return false;
   }
@@ -67,7 +80,9 @@ async function writeCloudState(force=false){
   conflictToastShown=false;
   cloudReady=true;
   cloudStatus='online';
-  clearPending(row.updated_at||stamp);
+  lastCloudCheck=new Date();
+  if(revision===localRevision&&(!hasPending()||localStorage.getItem(OWNER_KEY)===tabOwner))clearPending(row.updated_at||stamp);
+  else {cloudVersion=row.updated_at||stamp;localStorage.setItem(VERSION_KEY,cloudVersion);cloudPending=true;cloudStatus='pending';}
   updateCloudBadge();
   return true;
 }
@@ -80,11 +95,12 @@ async function loadCloudState(){
   try{
     const {data:row,error}=await sb.from('app_state').select('payload,updated_at').eq('id','main').maybeSingle();
     if(error)throw error;
+    lastCloudCheck=new Date();
 
     if(!row){
       data=pendingBeforeLoad?localSnapshot:structuredClone(blank);
       const stamp=new Date().toISOString();
-      const {data:created,error:insertError}=await sb.from('app_state').upsert({id:'main',payload:data,updated_at:stamp}).select('updated_at').single();
+      const {data:created,error:insertError}=await sb.from('app_state').insert({id:'main',payload:data,updated_at:stamp}).select('updated_at').single();
       if(insertError)throw insertError;
       cloudVersion=created?.updated_at||stamp;
       clearPending(cloudVersion);
@@ -95,6 +111,9 @@ async function loadCloudState(){
 
     const remoteVersion=row.updated_at||'';
     if(pendingBeforeLoad){
+      if(canonicalJSON(row.payload)===canonicalJSON(localSnapshot)){
+        cloudVersion=remoteVersion;clearPending(remoteVersion);cloudReady=true;cloudConflict=false;cloudStatus='online';return;
+      }
       // Se a nuvem ainda está exatamente na versão que originou o cache local,
       // podemos concluir com segurança a sincronização que ficou pendente.
       if(baseVersion&&remoteVersion===baseVersion){
@@ -103,6 +122,7 @@ async function loadCloudState(){
         cloudReady=true;
         cloudStatus='syncing';
         updateCloudBadge();
+        localStorage.setItem(OWNER_KEY,tabOwner);
         const recovered=await writeCloudState(false);
         if(recovered)saveLocalCache(false);
         return;
@@ -120,6 +140,7 @@ async function loadCloudState(){
 
     if(row.payload&&typeof row.payload==='object')data={...structuredClone(blank),...row.payload};
     else data=structuredClone(blank);
+    cloudConflict=false;conflictToastShown=false;
     cloudVersion=remoteVersion;
     clearPending(remoteVersion);
     saveLocalCache(false);
@@ -150,8 +171,8 @@ async function pushCloudState(force=false){
     if(cloudPending&&!cloudConflict){cloudPending=false;pushCloudState();}
   }
 }
-function queueCloudSave(){clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>pushCloudState(false),180);}
-const save=()=>{saveLocalCache(true);queueCloudSave();};
+function queueCloudSave(){clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>{cloudTimer=null;pushCloudState(false);},180);}
+const save=()=>{if(saveLocalCache(true))queueCloudSave();else if(document.querySelector('#toast'))toast('Não foi possível guardar a alteração no cache. Confira a sincronização antes de sair.');};
 
 async function persistNow(force=false){
   clearTimeout(cloudTimer);
@@ -159,7 +180,7 @@ async function persistNow(force=false){
   while(cloudSaving)await new Promise(resolve=>setTimeout(resolve,40));
   if(cloudConflict&&!force)return false;
   cloudSaving=true;
-  saveLocalCache(true);
+  if(!saveLocalCache(true)){cloudSaving=false;return false;}
   cloudStatus='syncing';
   updateCloudBadge();
   try{
@@ -174,14 +195,65 @@ async function persistNow(force=false){
   }
 }
 
-await loadCloudState();await loadCloudState();
+await loadCloudState();
 if(!Array.isArray(data.expenseCategories)||!data.expenseCategories.length){data.expenseCategories=[...blank.expenseCategories]}
 data.expenseCategories=[...new Set([...(data.expenseCategories||[]), ...(data.expenses||[]).map(e=>e.category).filter(Boolean)])];
 const money=v=>Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const today=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`};
 const now=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`};
+const validMovementDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&v<=today();
+const movementTimestamp=(v,previous)=>v+' '+(String(previous||now()).slice(11,16)||'00:00');
+const dueFromDate=(v,days)=>{const d=new Date(v+'T12:00:00');d.setDate(d.getDate()+days);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 const uid=p=>`${p}-${Date.now()}-${Math.floor(Math.random()*999)}`;
 const esc=s=>String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+
+// ===== v2.2 | nomes agrupados, datas BR e comparação de períodos =====
+// "ALIPAN", "Alipan" e " alipan " passam a ser o mesmo fornecedor.
+const nameKey=v=>String(v??'').normalize('NFD').replace(/[̀-ͯ]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
+const cleanName=v=>String(v??'').trim().replace(/\s+/g,' ');
+// Agrupa linhas por nome e mostra a grafia mais usada.
+function groupByName(rows,getName,getValue,emptyLabel='Sem fornecedor'){
+  const m=new Map();
+  rows.forEach(r=>{const raw=cleanName(getName(r))||emptyLabel;const k=nameKey(raw);if(!m.has(k))m.set(k,{value:0,names:{}});const g=m.get(k);g.value+=Number(getValue(r)||0);g.names[raw]=(g.names[raw]||0)+1;});
+  return [...m.values()].map(g=>({label:Object.entries(g.names).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'pt-BR'))[0][0],value:g.value}));
+}
+// Lista sem repetidos (ignorando maiúsculas/acentos), com a grafia mais usada.
+function uniqueNames(list){return groupByName(list.filter(x=>cleanName(x)),x=>x,()=>1).map(x=>x.label).sort((a,b)=>a.localeCompare(b,'pt-BR'))}
+const sameName=(a,b)=>nameKey(a)===nameKey(b);
+// Ao salvar: se já existe esse fornecedor com outra grafia, usa a grafia existente.
+function canonicalSupplier(raw){
+  const v=cleanName(raw);if(!v)return v;
+  const all=[...(data.products||[]).map(p=>p.supplier),...(data.entries||[]).map(e=>e.supplier),...(data.expenses||[]).map(e=>e.supplier)];
+  const same=all.map(cleanName).filter(x=>x&&sameName(x,v));
+  if(!same.length)return v;
+  const c={};same.forEach(x=>c[x]=(c[x]||0)+1);
+  return Object.entries(c).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'pt-BR'))[0][0];
+}
+// 2026-10-15 -> 15/10/2026 | 2026-10-15 08:30 -> 15/10/2026 08:30 (só exibição)
+const dateBR=v=>{const s=String(v||'');const m=s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);if(!m)return s||'-';return `${m[3]}/${m[2]}/${m[1]}${m[4]?` ${m[4]}:${m[5]}`:''}`};
+// Seta de comparação: ▲ 12,3% vs período anterior. inverse=true quando subir é ruim (despesas).
+function deltaTag(cur,prev,label='vs anterior',inverse=false){
+  cur=Number(cur||0);prev=Number(prev||0);
+  if(!cur&&!prev)return `<em class="kpi-delta flat" title="Sem movimento nos dois períodos">— ${label}</em>`;
+  const tone=up=>inverse==='neutral'?'neutral':((inverse?!up:up)?'good':'bad');
+  if(!prev)return `<em class="kpi-delta ${tone(true)}" title="Não houve movimento no período anterior">▲ novo ${label}</em>`;
+  const pct=(cur-prev)/Math.abs(prev)*100;
+  if(Math.abs(pct)<0.05)return `<em class="kpi-delta flat" title="Anterior: ${money(prev)}">= igual ${label}</em>`;
+  const up=pct>0;
+  return `<em class="kpi-delta ${tone(up)}" title="Anterior: ${money(prev)}">${up?'▲':'▼'} ${Math.abs(pct).toLocaleString('pt-BR',{maximumFractionDigits:1})}% ${label}</em>`;
+}
+const isoDay=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+// Período anterior com o mesmo número de dias, logo antes do início.
+function previousRange(start,end){
+  const a=new Date(start+'T00:00:00'),b=new Date(end+'T00:00:00');
+  if(isNaN(a)||isNaN(b))return {start:'',end:''};
+  const days=Math.round((b-a)/86400000)+1;
+  const pe=new Date(a);pe.setDate(pe.getDate()-1);
+  const ps=new Date(pe);ps.setDate(ps.getDate()-(days-1));
+  return {start:isoDay(ps),end:isoDay(pe),days};
+}
+// Paleta única dos gráficos (mesma ordem das roscas).
+const CHART_COLORS=['#23854F','#F0B429','#2B7BB9','#C2412D','#7A4FB5','#1F8F8A','#8BBF4A','#A86B3C'];
 function triggerDownload(blob,filename){
   try{
     const url=URL.createObjectURL(blob);
@@ -229,7 +301,7 @@ const nav=[['dashboard','home','Início'],['vendas','cart','Vendas'],['estoque',
 const meta={dashboard:['Início','Acompanhe vendas, estoque, despesas e recebimentos em um só lugar.','TRADIÇÃO<br>PRODUTIVIDADE<br>RESULTADOS'],vendas:['Vendas','Agilize o atendimento com um PDV completo e integrado ao estoque.','DA TERRA<br>PARA GRANDES<br>RESULTADOS'],estoque:['Estoque','Controle seus produtos, evite perdas e mantenha a loja sempre abastecida.','PRODUTOS<br>PARA UM CAMPO<br>MAIS FORTE'],entradas:['Entradas','Registre compras e recebimento de mercadorias dos seus fornecedores.','QUALIDADE<br>NO CAMPO<br>COMEÇA COM<br>BONS INSUMOS'],despesas:['Despesas','Controle seus gastos e acompanhe a saúde financeira do negócio.','PLANEJAMENTO<br>DISCIPLINA<br>RESULTADOS'],fiados:['Fiados','Gerencie contas a receber, vencimentos e pagamentos dos clientes.','CONFIANÇA<br>QUE FAZ O CAMPO<br>CRESCER'],clientes:['Clientes','Cadastre e acompanhe seus clientes de forma simples e organizada.','RELACIONAMENTO<br>QUE GERA<br>RESULTADOS'],indicadores:['Indicadores e Relatórios','Acompanhe vendas, estoque, despesas, fiados e resultados em um único painel.','DADOS<br>VISÃO<br>DECISÃO'],relatorios:['Indicadores e Relatórios','Acompanhe vendas, estoque, despesas, fiados e resultados em um único painel.','DADOS<br>VISÃO<br>DECISÃO'],configuracoes:['Configurações','Personalize o sistema e ajuste o funcionamento da sua operação.','MAIS CONTROLE<br>MAIS SEGURANÇA<br>MAIS PERFORMANCE']};
 const clientName=id=>data.clients.find(c=>c.id===id)?.name||'Cliente';
 function notifications(){const n=[];const s=data.settings||{};if(s.alerts===false)return n;if(s.alertStock!==false)data.products.filter(p=>+p.stock<=+p.min).forEach(p=>n.push(`Estoque baixo: ${p.name}`));if(s.alertDebts!==false)data.debts.filter(d=>d.status!=='Pago'&&d.due&&new Date(d.due+'T23:59:59')<new Date()).forEach(d=>n.push(`Fiado vencido: ${clientName(d.clientId)} • ${money(d.balance)}`));return n}
-function shell(){const m=meta[page];const photo=profilePhoto();document.body.innerHTML=`<div class="app"><aside class="sidebar"><div class="side-brand"><div class="side-logo">D</div><div><strong>D Chácara</strong><small>EMPÓRIO</small></div></div><div class="side-sub">AgroGestão D Chácara</div><nav class="nav">${nav.map(([k,i,l])=>`<a href="${k}.html" class="${page===k?'active':''}"><i>${ic(i)}</i><span>${l}</span></a>`).join('')}</nav></aside><main class="main"><header class="topbar topbar-clean"><span id="cloudStatus" class="cloud-status loading">● Conectando</span><button class="bell" id="bell" aria-label="Notificações">${ic('bell')}<span class="count">${notifications().length}</span></button><div class="notification-menu" id="notif"><div class="notif-head"><h4>Notificações</h4><button class="icon-btn" data-close-notif>${ic('x')}</button></div>${notifications().length?notifications().map(x=>`<div class="notif">${esc(x)}</div>`).join(''):'<div class="notif empty">Nenhuma notificação no momento.</div>'}</div><div class="top-user photo-user"><label class="avatar avatar-photo" title="Clique para alterar sua foto"><input type="file" id="profilePhotoInput" accept="image/*" hidden>${photo?`<img src="${photo}" alt="Foto do usuário">`:'<span>LS</span>'}<em class="avatar-edit">+</em></label><div><strong>${esc(sessionStorage.getItem('dchacara_user_name')||'Luiz Silva')}</strong><small>${esc(sessionStorage.getItem('dchacara_user_role')||'Administrador')}</small></div><button class="logout" id="logout">Sair</button></div></header><div class="content ${page==='dashboard'?'dashboard-content':''}"><section class="hero ${page==='dashboard'?'hero-home':(page==='vendas'?'hero-sales':(page==='despesas'?'hero-expenses':''))}"><div class="hero-copy">${page==='dashboard'?`<div class="hero-home-copy"><h1>Bom dia, Luiz! <span class="sun-icon" aria-hidden="true"><i></i></span></h1><p class="hero-quote">“Trabalho no campo hoje, resultados maiores amanhã.”</p><div class="hero-underline"></div></div>`:`<div><h1>${m[0]}</h1><p>${m[1]}</p>${page==='vendas'?'<div class="hero-underline"></div>':''}</div>`}</div><div class="hero-side ${page==='dashboard'?'hero-home-side':(page==='vendas'?'hero-vendas-side':'')}">${page==='dashboard'?`<div class="hero-tag">TRADIÇÃO<br>PRODUTIVIDADE<br>RESULTADOS</div>`:page==='vendas'?`<div class="hero-tag">${m[2]}</div>`:`<div class="hero-tag">${m[2]}</div>`}</div></section><section class="page" id="page"></section></div></main></div><div class="toast" id="toast"></div><div class="modal" id="modal"><div class="modal-card"><button class="modal-close" id="modalClose" aria-label="Fechar">${ic('x')}</button><div id="modalCard"></div></div></div>`;
+function shell(){const m=meta[page];const photo=profilePhoto();document.body.innerHTML=`<div class="app"><aside class="sidebar"><div class="side-brand"><div class="side-logo">D</div><div><strong>D Chácara</strong><small>EMPÓRIO</small></div></div><div class="side-sub">AgroGestão D Chácara</div><nav class="nav">${nav.map(([k,i,l])=>`<a href="${k}.html" class="${page===k?'active':''}"><i>${ic(i)}</i><span>${l}</span></a>`).join('')}</nav></aside><main class="main"><header class="topbar topbar-clean"><button type="button" id="cloudStatus" class="cloud-status loading" aria-label="Sincronizar com Supabase">● Conectando</button><button class="bell" id="bell" aria-label="Notificações">${ic('bell')}<span class="count">${notifications().length}</span></button><div class="notification-menu" id="notif"><div class="notif-head"><h4>Notificações</h4><button class="icon-btn" data-close-notif>${ic('x')}</button></div>${notifications().length?notifications().map(x=>`<div class="notif">${esc(x)}</div>`).join(''):'<div class="notif empty">Nenhuma notificação no momento.</div>'}</div><div class="top-user photo-user"><label class="avatar avatar-photo" title="Clique para alterar sua foto"><input type="file" id="profilePhotoInput" accept="image/*" hidden>${photo?`<img src="${photo}" alt="Foto do usuário">`:'<span>LS</span>'}<em class="avatar-edit">+</em></label><div><strong>${esc(sessionStorage.getItem('dchacara_user_name')||'Luiz Silva')}</strong><small>${esc(sessionStorage.getItem('dchacara_user_role')||'Administrador')}</small></div><button class="logout" id="logout">Sair</button></div></header><div class="content ${page==='dashboard'?'dashboard-content':''}"><section class="hero ${page==='dashboard'?'hero-home':(page==='vendas'?'hero-sales':(page==='despesas'?'hero-expenses':''))}"><div class="hero-copy">${page==='dashboard'?`<div class="hero-home-copy"><h1>Bom dia, Luiz! <span class="sun-icon" aria-hidden="true"><i></i></span></h1><p class="hero-quote">“Trabalho no campo hoje, resultados maiores amanhã.”</p><div class="hero-underline"></div></div>`:`<div><h1>${m[0]}</h1><p>${m[1]}</p>${page==='vendas'?'<div class="hero-underline"></div>':''}</div>`}</div><div class="hero-side ${page==='dashboard'?'hero-home-side':(page==='vendas'?'hero-vendas-side':'')}">${page==='dashboard'?`<div class="hero-tag">TRADIÇÃO<br>PRODUTIVIDADE<br>RESULTADOS</div>`:page==='vendas'?`<div class="hero-tag">${m[2]}</div>`:`<div class="hero-tag">${m[2]}</div>`}</div></section><section class="page" id="page"></section></div></main></div><div class="toast" id="toast"></div><div class="modal" id="modal"><div class="modal-card"><button class="modal-close" id="modalClose" aria-label="Fechar">${ic('x')}</button><div id="modalCard"></div></div></div>`;
 $('#logout').onclick=async()=>{await sb.auth.signOut();sessionStorage.clear();location.href='index.html'};
 updateCloudBadge();
 $('#bell').onclick=()=>$('#notif').classList.toggle('show');
@@ -284,9 +356,9 @@ const badge=s=>`<span class="badge ${/venc|atras|baixo|pend/i.test(s)?'danger':/
 const actions=(type,id,view=false)=>`<div class="actions">${view?`<button class="icon-btn" data-view-${type}="${id}" title="Ver">${ic('report')}</button>`:''}<button class="icon-btn" data-edit-${type}="${id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-del-${type}="${id}" title="Excluir">${ic('trash')}</button></div>`;
 const table=(heads,rows)=>rows.length?`<div class="table-wrap"><table class="table"><thead><tr>${heads.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty">Nenhum registro ainda.</div>`;
 const kpi=(i,l,v,t='',c='')=>`<article class="card hover kpi ${c}"><div class="kpi-icon">${ic(i)}</div><div><small>${l}</small><strong>${v}</strong>${t?`<div class="trend ${c==='danger'?'bad':''}">${t}</div>`:''}</div></article>`;
-function chart(values,labels=[],legend='Faturamento'){if(!values.length)return '<div class="empty">Sem dados suficientes para o gráfico.</div>';const max=Math.max(...values,1);return `<div class="chart"><div class="chart-legend"><span><i style="background:#1e9155"></i>${legend}</span></div><div class="bar-chart"><div class="ylabels"><span>${Math.round(max).toLocaleString('pt-BR')}</span><span>${Math.round(max*.75).toLocaleString('pt-BR')}</span><span>${Math.round(max*.5).toLocaleString('pt-BR')}</span><span>${Math.round(max*.25).toLocaleString('pt-BR')}</span><span>0</span></div>${values.map((v,i)=>`<div class="bar-item" style="--h:${Math.max(8,v/max*100)}%" data-tip="${esc(labels[i]||i+1)}: ${money(v)}"><span></span></div>`).join('')}</div></div>`}
+function chart(values,labels=[],legend='Faturamento'){if(!values.length)return '<div class="empty">Sem dados suficientes para o gráfico.</div>';const max=Math.max(...values,1);const avg=values.reduce((a,b)=>a+Number(b||0),0)/values.length;const bestI=values.indexOf(Math.max(...values));const lbl=i=>labels[i]?dateBR(labels[i]):String(i+1);const kfmt=v=>v>=1000?`${(v/1000).toLocaleString('pt-BR',{maximumFractionDigits:1})} mil`:`${Math.round(v).toLocaleString('pt-BR')}`;return `<div class="chart"><div class="chart-legend an-day-summary"><span><i class="k-avg"></i>Média diária <b>${money(avg)}</b></span><span><i class="k-best"></i>Melhor dia <b>${esc(lbl(bestI))} · ${money(values[bestI])}</b></span><span><i class="k-low"></i>Abaixo da média <b>${values.filter(v=>v<avg).length} de ${values.length} dias</b></span></div><div class="bar-chart"><div class="ylabels"><span>${kfmt(max)}</span><span>${kfmt(max*.75)}</span><span>${kfmt(max*.5)}</span><span>${kfmt(max*.25)}</span><span>0</span></div>${values.map((v,i)=>`<div class="bar-item ${i===bestI?'best':(v<avg?'low':'')}" style="--h:${Math.max(8,v/max*100)}%" data-tip="${esc(lbl(i))}: ${money(v)}"><span></span></div>`).join('')}</div></div>`}
 const donut=()=>{
-  const colors=['#0b6f46','#4da66b','#9cc971','#eda936','#b87540','#7c65c1','#c7ceca'];
+  const colors=['#23854F','#F0B429','#2B7BB9','#C2412D','#7A4FB5','#1F8F8A','#BFC8C1'];
   const map={};
   data.sales.forEach(s=>(s.lines||[]).forEach(l=>{const p=data.products.find(x=>x.id===l.productId);const cat=p?.category||'Sem categoria';map[cat]=(map[cat]||0)+((Number(l.price||0)*Number(l.qty||0))-Number(l.discount||0))}));
   const items=Object.entries(map).sort((a,b)=>b[1]-a[1]);
@@ -328,7 +400,7 @@ function normalizeInventoryData(){
 }
 normalizeInventoryData();
 const inventoryCategories=()=>[...new Set((data.categories||[]).map(x=>String(x).trim()).filter(Boolean))];
-const inventorySuppliers=()=>[...new Set((data.products||[]).map(p=>String(p.supplier||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
+const inventorySuppliers=()=>uniqueNames((data.products||[]).map(p=>p.supplier));
 
 const PRODUCT_UNITS=['un','saco','rolo','caixa','pacote','kg','g','L','mL','m'];
 const FRACTION_UNITS=['kg','g','L','mL','m','un'];
@@ -581,7 +653,7 @@ function productForm(product=null){
       name,
       brand:$('#pBrand').value.trim(),
       category,
-      supplier:$('#pSupplier').value.trim(),
+      supplier:canonicalSupplier($('#pSupplier').value),
       unit,
       stock,
       min,
@@ -668,7 +740,7 @@ function openInventoryImport(){
           const existing=data.products.find(p=>String(p.code||'').trim()===code||String(p.id||'').trim()===code);
           const category=(cols[map.category]||'Sem categoria').trim()||'Sem categoria';
           const obj=existing||{id:uid('PRD'),photo:'',description:''};
-          Object.assign(obj,{code,name,category,brand:(cols[map.brand]||'').trim(),unit:(map.unit>=0?(cols[map.unit]||'').trim():'')||'un',supplier:(cols[map.supplier]||'').trim(),stock:inventoryNumber(cols[map.stock]),min:inventoryNumber(cols[map.min]),cost:inventoryNumber(cols[map.cost]),price:inventoryNumber(cols[map.price])});
+          Object.assign(obj,{code,name,category,brand:(cols[map.brand]||'').trim(),unit:(map.unit>=0?(cols[map.unit]||'').trim():'')||'un',supplier:canonicalSupplier(cols[map.supplier]||''),stock:inventoryNumber(cols[map.stock]),min:inventoryNumber(cols[map.min]),cost:inventoryNumber(cols[map.cost]),price:inventoryNumber(cols[map.price])});
           if(!existing)data.products.push(obj);
           if(!data.categories.includes(category))data.categories.push(category);
           count++;
@@ -741,18 +813,27 @@ function renderDashboard(){
   const monthKey=today().slice(0,7);
   const totalSales = data.sales.filter(s=>(s.date||'').slice(0,7)===monthKey).reduce((a,b)=>a+Number(b.total||0),0);
   const totalExpenses = data.expenses.filter(e=>(e.date||'').slice(0,7)===monthKey).reduce((a,b)=>a+Number(b.value||0),0);
+  // comparação: ontem e o mesmo trecho do mês passado (dia 1 até o mesmo dia)
+  const yDate=new Date();yDate.setDate(yDate.getDate()-1);const yKey=isoDay(yDate);
+  const yesterdaySales=data.sales.filter(s=>(s.date||'').slice(0,10)===yKey).reduce((a,b)=>a+Number(b.total||0),0);
+  const pmDate=new Date();pmDate.setDate(1);pmDate.setMonth(pmDate.getMonth()-1);
+  const pmStart=isoDay(pmDate);const pmLast=new Date(pmDate.getFullYear(),pmDate.getMonth()+1,0).getDate();
+  const pmEnd=`${pmStart.slice(0,8)}${String(Math.min(new Date().getDate(),pmLast)).padStart(2,'0')}`;
+  const inPm=v=>{const d=String(v||'').slice(0,10);return d>=pmStart&&d<=pmEnd};
+  const prevMonthSales=data.sales.filter(s=>inPm(s.date)).reduce((a,b)=>a+Number(b.total||0),0);
+  const prevMonthExpenses=data.expenses.filter(e=>inPm(e.date)).reduce((a,b)=>a+Number(b.value||0),0);
   const lowProducts = data.products.filter(p=>+p.stock<=+p.min);
   const pendingDebts = data.debts.filter(d=>d.status!=='Pago');
   const d = dailySales().slice(-30);
-  const latestSalesRows = data.sales.slice().reverse().slice(0,5).map((s,i)=>`<tr><td>${esc(String(s.id).slice(-4))}</td><td>${esc((s.date||'').replace('T',' ').slice(0,16))}</td><td>${esc(s.client||'-')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(s.payment||'-')}</td><td>${badge('Concluída')}</td></tr>`);
+  const latestSalesRows = data.sales.slice().reverse().slice(0,5).map((s,i)=>`<tr><td>${esc(String(s.id).slice(-4))}</td><td>${esc(dateBR(s.date))}</td><td>${esc(s.client||'-')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(s.payment||'-')}</td><td>${badge('Concluída')}</td></tr>`);
   const lowStockRows = lowProducts.slice(0,5).map(p=>`<tr><td>${p.photo?`<div class="product-cell"><img class="thumb" src="${p.photo}"><span>${esc(p.name)}</span></div>`:esc(p.name)}</td><td class="txt-warn">${esc(productStockSummary(p))}</td><td>${qtyLabel(p.min,productUnit(p))}</td></tr>`);
-  const debtRows = pendingDebts.slice(0,5).map(d=>`<tr><td>${esc(clientName(d.clientId))}</td><td>${money(d.balance)}</td><td>${esc(d.due||'-')}</td><td><span class="days-pill">${d.due?Math.max(0,Math.ceil((new Date(d.due+'T23:59:59')-new Date())/86400000))+' dias':'-'}</span></td></tr>`);
+  const debtRows = pendingDebts.slice(0,5).map(d=>`<tr><td>${esc(clientName(d.clientId))}</td><td>${money(d.balance)}</td><td>${esc(dateBR(d.due))}</td><td><span class="days-pill">${d.due?Math.max(0,Math.ceil((new Date(d.due+'T23:59:59')-new Date())/86400000))+' dias':'-'}</span></td></tr>`);
   $('#page').innerHTML=`
   <div class="grid kpis kpis-home">
-    <article class="card hover stat-home"><div class="stat-icon green">${ic('cart')}</div><div class="stat-copy"><small>Vendas do Dia</small><strong>${money(todaySales)}</strong><div class="trend neutral">Atualizado automaticamente</div></div><div class="stat-spark"></div></article>
-    <article class="card hover stat-home"><div class="stat-icon deep">${ic('chart')}</div><div class="stat-copy"><small>Faturamento do Mês</small><strong>${money(totalSales)}</strong><div class="trend neutral">Acumulado das vendas</div></div><div class="stat-spark"></div></article>
+    <article class="card hover stat-home"><div class="stat-icon green">${ic('cart')}</div><div class="stat-copy"><small>Vendas do Dia</small><strong>${money(todaySales)}</strong>${deltaTag(todaySales,yesterdaySales,'vs ontem')}<div class="trend neutral">Atualizado automaticamente</div></div><div class="stat-spark"></div></article>
+    <article class="card hover stat-home"><div class="stat-icon deep">${ic('chart')}</div><div class="stat-copy"><small>Faturamento do Mês</small><strong>${money(totalSales)}</strong>${deltaTag(totalSales,prevMonthSales,'vs mês passado')}<div class="trend neutral">Acumulado das vendas</div></div><div class="stat-spark"></div></article>
     <article class="card hover stat-home"><div class="stat-icon gold">${ic('box')}</div><div class="stat-copy"><small>Produtos em Baixo Estoque</small><strong>${lowProducts.length}</strong><div class="trend ${lowProducts.length?'warn':'neutral'}">${lowProducts.length?'Itens que exigem reposição':'Estoque sem alertas'}</div></div><div class="stat-alert">${lowProducts.length?'!':''}</div></article>
-    <article class="card hover stat-home danger-card"><div class="stat-icon rose">${ic('wallet')}</div><div class="stat-copy"><small>Despesas do Mês</small><strong>${money(totalExpenses)}</strong><div class="trend neutral">Total lançado no período</div></div><div class="stat-line"></div></article>
+    <article class="card hover stat-home danger-card"><div class="stat-icon rose">${ic('wallet')}</div><div class="stat-copy"><small>Despesas do Mês</small><strong>${money(totalExpenses)}</strong>${deltaTag(totalExpenses,prevMonthExpenses,'vs mês passado',true)}<div class="trend neutral">Total lançado no período</div></div><div class="stat-line"></div></article>
   </div>
   <div class="grid home-main-grid">
     <div class="card sales-chart-card">
@@ -844,7 +925,7 @@ function editSaleModal(saleId){
   const currentCard=sale.cardType||(/Débito/i.test(sale.payment||'')?'Débito':'Crédito');
   const existingDebt=saleDebt(sale.id);
   const existingPaid=existingDebt?debtPaidTotal(existingDebt.id):0;
-  modal(`<h3>Editar venda</h3><p class="modal-subtitle">Ajuste cliente, pagamento e quantidades. O estoque será recalculado automaticamente.${existingPaid>0?` <strong>Esta venda já possui ${money(existingPaid)} recebido(s); o financeiro será reconciliado com o novo total.</strong>`:''}</p><div class="form-grid"><label>Cliente<select id="editSaleClient"><option value="">Venda sem cliente</option>${data.clients.map(c=>`<option value="${c.id}" ${c.id===sale.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Forma de pagamento<select id="editSalePayment">${['PIX','Cartão','Dinheiro','Boleto','Fiado'].map(x=>`<option ${x===currentType?'selected':''}>${x}</option>`).join('')}</select></label><label id="editSaleCardBox">Tipo do cartão<select id="editSaleCard"><option ${currentCard==='Crédito'?'selected':''}>Crédito</option><option ${currentCard==='Débito'?'selected':''}>Débito</option></select></label><label id="editSaleDueBox">Vencimento<input id="editSaleDue" type="date" value="${saleDebt(sale.id)?.due||new Date(Date.now()+30*86400000).toISOString().slice(0,10)}"></label><label class="full">Observações<input id="editSaleObs" value="${esc(sale.obs||'')}"></label></div><div class="table-wrap"><table class="table"><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor unit.</th><th>Desconto</th></tr></thead><tbody>${lineRows}</tbody></table></div><div class="stock-modal-actions"><button class="btn outline" id="cancelEditSale">Cancelar</button><button class="btn primary" id="saveEditSale">Salvar alterações</button></div>`);
+  modal(`<h3>Editar venda</h3><p class="modal-subtitle">Ajuste cliente, pagamento e quantidades. O estoque será recalculado automaticamente.${existingPaid>0?` <strong>Esta venda já possui ${money(existingPaid)} recebido(s); o financeiro será reconciliado com o novo total.</strong>`:''}</p><div class="form-grid"><label>Data da venda<input id="editSaleDate" type="date" max="${today()}" value="${esc(String(sale.date||today()).slice(0,10))}" required></label><label>Cliente<select id="editSaleClient"><option value="">Venda sem cliente</option>${data.clients.map(c=>`<option value="${c.id}" ${c.id===sale.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Forma de pagamento<select id="editSalePayment">${['PIX','Cartão','Dinheiro','Boleto','Fiado'].map(x=>`<option ${x===currentType?'selected':''}>${x}</option>`).join('')}</select></label><label id="editSaleCardBox">Tipo do cartão<select id="editSaleCard"><option ${currentCard==='Crédito'?'selected':''}>Crédito</option><option ${currentCard==='Débito'?'selected':''}>Débito</option></select></label><label id="editSaleDueBox">Vencimento<input id="editSaleDue" type="date" value="${saleDebt(sale.id)?.due||new Date(Date.now()+30*86400000).toISOString().slice(0,10)}"></label><label class="full">Observações<input id="editSaleObs" value="${esc(sale.obs||'')}"></label></div><div class="table-wrap"><table class="table"><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor unit.</th><th>Desconto</th></tr></thead><tbody>${lineRows}</tbody></table></div><div class="stock-modal-actions"><button class="btn outline" id="cancelEditSale">Cancelar</button><button class="btn primary" id="saveEditSale">Salvar alterações</button></div>`);
   const toggleExtras=()=>{
     const pay=$('#editSalePayment').value;
     $('#editSaleCardBox').hidden=pay!=='Cartão';
@@ -854,7 +935,12 @@ function editSaleModal(saleId){
   toggleExtras();
   $('#cancelEditSale').onclick=closeModal;
   $('#saveEditSale').onclick=()=>{
+    const editDate=$('#editSaleDate').value;
+    if(!validMovementDate(editDate))return toast('Informe uma data válida, até hoje.');
     const paymentType=$('#editSalePayment').value;
+    if(paymentType==='Fiado'&&(!$('#editSaleDue').value||$('#editSaleDue').value<editDate))return toast('Vencimento deve ser igual ou posterior à venda.');
+    const linkedDebt=saleDebt(sale.id);
+    if(linkedDebt&&data.payments.some(p=>p.debtId===linkedDebt.id&&String(p.date).slice(0,10)<editDate))return toast('A venda não pode ficar depois de um pagamento já registrado.');
     const clientId=$('#editSaleClient').value;
     if(paymentType==='Fiado'&&!clientId)return toast('Venda fiada precisa de cliente cadastrado.');
     const newLines=(sale.lines||[]).map((line,i)=>({
@@ -863,14 +949,17 @@ function editSaleModal(saleId){
       price:Math.max(0,Number($(`[data-edit-sale-price="${i}"]`).value||0)),
       discount:Math.max(0,Number($(`[data-edit-sale-discount="${i}"]`).value||0))
     }));
-    restoreSaleStock(sale);
-    const applied=applySaleStock(newLines);
+    const stockChanged=newLines.some((l,i)=>Number(l.qty)!==Number(originalLines[i]?.qty));
+    if(stockChanged)restoreSaleStock(sale);
+    const applied=stockChanged?applySaleStock(newLines):{ok:true};
     if(!applied.ok){
       applySaleStock(originalLines);
       return toast(`Estoque insuficiente para ${applied.name}. Disponível: ${applied.available}.`);
     }
     const newTotal=newLines.reduce((s,l)=>s+(l.qty*l.price)-Number(l.discount||0),0);
     const cardType=$('#editSaleCard').value;
+    sale.registeredAt=sale.registeredAt||sale.date;
+    sale.date=movementTimestamp(editDate,sale.date);
     sale.lines=newLines;
     sale.items=newLines.reduce((s,l)=>s+Number(l.qty||0),0);
     sale.total=newTotal;
@@ -883,7 +972,7 @@ function editSaleModal(saleId){
     let debt=saleDebt(sale.id);
     if(paymentType==='Fiado'){
       if(!debt){
-        debt={id:uid('FIA'),clientId,saleId:sale.id,description:`Venda fiada • ${newLines.map(x=>`${x.qty}x ${x.name}`).join(', ')}`,value:newTotal,balance:newTotal,due:$('#editSaleDue').value,status:'Em aberto',createdAt:now()};
+        debt={id:uid('FIA'),clientId,saleId:sale.id,description:`Venda fiada • ${newLines.map(x=>`${x.qty}x ${x.name}`).join(', ')}`,value:newTotal,balance:newTotal,due:$('#editSaleDue').value,status:'Em aberto',createdAt:sale.date,registeredAt:now()};
         data.debts.push(debt);
       }else{
         // Mantém os pagamentos existentes, mas nunca permite que o total pago
@@ -894,6 +983,8 @@ function editSaleModal(saleId){
         debt.description=`Venda fiada • ${newLines.map(x=>`${x.qty}x ${x.name}`).join(', ')}`;
         debt.value=newTotal;
         debt.due=$('#editSaleDue').value;
+        debt.registeredAt=debt.registeredAt||debt.createdAt;
+        debt.createdAt=sale.date;
       }
       const paidNow=debtPaidTotal(debt.id);
       debt.balance=Math.max(0,newTotal-paidNow);
@@ -1204,12 +1295,12 @@ function renderVendas(){
     if(mode==='fraction'&&desired>Number(initialChoice.available||0)+1e-9){requestOpenPackagesForSale(p.id,desired,commit);return}
     commit();
   };
-  const recentRows=data.sales.slice().reverse().slice(0,6).map((s,i)=>`<tr><td>${esc(String(s.id).slice(-4))}</td><td>${esc(s.client||'Sem cliente')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(salePaymentLabel(s))}</td><td><div class="sale-row-actions"><button class="icon-btn" data-print-sale="${s.id}" title="Imprimir comprovante">${ic('report')}</button><button class="icon-btn" data-edit-sale="${s.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-delete-sale="${s.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('');
+  const recentRows=data.sales.slice().reverse().slice(0,6).map((s,i)=>`<tr><td>${esc(dateBR(String(s.date||'').slice(0,10)))}</td><td>${esc(s.client||'Sem cliente')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(salePaymentLabel(s))}</td><td><div class="sale-row-actions"><button class="icon-btn" data-print-sale="${s.id}" title="Imprimir comprovante">${ic('report')}</button><button class="icon-btn" data-edit-sale="${s.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-delete-sale="${s.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('');
   $('#page').innerHTML=`<div class="pdv-layout"><section class="pdv-main">
   <div class="pdv-welcome-strip"><div class="pdv-welcome-icon">${ic('cart')}</div><div><span>PAINEL DE ATENDIMENTO</span><h2>Caixa & Vendas</h2><p>Atendimento rápido, controle de estoque e pagamento em um só lugar.</p></div><div class="pdv-welcome-status"><span class="pdv-status-dot"></span> Pronto para vender</div></div>
   <div class="card pdv-toolbar-card">
     <div class="pdv-toolbar-title"><div class="pdv-icon-title">${ic('cart')}</div><div><h2>01 · Nova venda</h2><p>Selecione os produtos, confira os valores e finalize o atendimento.</p></div></div>
-    <div class="pdv-product-line">
+    <div class="pdv-movement-date"><label for="saleDate">Data da venda</label><input id="saleDate" type="date" value="${today()}" max="${today()}" required><small>Selecione a data em que a venda aconteceu.</small></div><div class="pdv-product-line">
       <label class="pdv-product-field"><span>Produto</span><div class="pdv-search pdv-search-custom"><i>${ic('report')}</i><input id="productSearch" autocomplete="off" placeholder="Buscar por nome ou código do produto..."></div><div id="productSuggestions" class="product-suggestions" hidden></div></label>
       <div class="pdv-quick-qty"><span>Quantidade / forma de venda</span><div class="pdv-qty-control"><input id="quickQty" aria-label="Quantidade" type="number" min="0.001" step="0.001" value="1"><select id="quickSaleUnit" aria-label="Forma de venda" class="pdv-unit-select"><option value="package">un</option></select></div><div id="quickUnitInfo" class="pdv-unit-info"></div><div id="quickFractionShortcuts" class="pdv-fraction-shortcuts" hidden><button type="button" data-fraction-qty="0.25">250 g</button><button type="button" data-fraction-qty="0.5">500 g</button><button type="button" data-fraction-qty="1">1 kg</button><button type="button" data-fraction-qty="2">2 kg</button></div></div>
       <button id="addProductBtn" class="pdv-launch-product">${ic('plus')}Lançar produto</button>
@@ -1229,7 +1320,7 @@ function renderVendas(){
     </div>
     <div class="pdv-payment-options">
       <label id="cardTypeBox" class="pdv-card-type" hidden><span>Tipo do cartão</span><select id="cardType"><option>Crédito</option><option>Débito</option></select></label>
-      <div id="fiadoBox" class="pdv-fiado-box" hidden><div>${ic('users')}<div><strong>Venda fiada</strong><small>É obrigatório selecionar um cliente cadastrado.</small></div></div><label><span>Vencimento</span><input id="fiadoDue" type="date" value="${new Date(Date.now()+Math.max(1,Number(saleSettings.defaultFiadoDays||30))*86400000).toISOString().slice(0,10)}"></label></div>
+      <div id="fiadoBox" class="pdv-fiado-box" hidden><div>${ic('users')}<div><strong>Venda fiada</strong><small>É obrigatório selecionar um cliente cadastrado.</small></div></div><label><span>Vencimento</span><input id="fiadoDue" type="date" value="${dueFromDate(today(),Math.max(1,Number(saleSettings.defaultFiadoDays||30)))}"></label></div>
     </div>
     <div class="pdv-received-row" id="receivedRow"><label><span>Valor recebido</span><input id="received" type="number" min="0" step="0.01" value="0"></label><div class="pdv-change"><span>Troco</span><strong id="pdvChange">R$ 0,00</strong></div></div>
   </div>
@@ -1237,7 +1328,7 @@ function renderVendas(){
   <aside class="pdv-side">
     <div class="card pdv-summary"><div class="pdv-side-title">${ic('chart')} <h2>Resumo da venda</h2></div><div class="pdv-summary-row"><span id="summaryItemCount">Subtotal (0 itens)</span><b id="pdvSubtotal">R$ 0,00</b></div><div class="pdv-summary-row red"><span>Descontos</span><b id="pdvDiscount">- R$ 0,00</b></div><div class="pdv-summary-total"><span>Total final</span><strong id="pdvTotal">R$ 0,00</strong></div><button id="finishSale" class="pdv-finish">${ic('check')} Finalizar venda <b>›</b></button><button id="saveBudget" class="pdv-side-action">${ic('report')} Salvar orçamento</button><button id="printReceipt" class="pdv-side-action">${ic('report')} Imprimir comprovante</button></div>
     <div class="card pdv-today"><div class="pdv-side-title small">${ic('chart')} <h2>Vendas de hoje</h2></div><div class="pdv-today-grid"><div><strong id="todayRevenue">${money(salesToday().reduce((s,x)=>s+Number(x.total||0),0))}</strong><small>Faturamento</small></div><div><strong id="todayCount">${salesToday().length}</strong><small>Vendas realizadas</small></div></div></div>
-    <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Últimas vendas</h2></div><div class="pdv-recent-wrap"><table><thead><tr><th>#</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody>${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
+    <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Últimas vendas</h2></div><div class="pdv-recent-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody>${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
   </aside></div>`;
   $('#addProductBtn').onclick=addProduct;
   const syncQuickUnit=()=>{
@@ -1291,13 +1382,15 @@ function renderVendas(){
   $('#clearCart').onclick=()=>{if(cart.length&&confirm('Limpar todos os itens do carrinho?')){cart=[];draw()}};
   $('#saveBudget').onclick=()=>downloadBudgetPdf(cart,selectedClient,$('#saleObs').value.trim());
   $('#printReceipt').onclick=()=>{const preferred=sessionStorage.getItem('dchacara_last_sale_id');const sale=(preferred&&data.sales.find(s=>s.id===preferred))||data.sales[data.sales.length-1];if(!sale)return toast('Finalize uma venda antes de imprimir o comprovante.');printSaleReceipt(sale);};
+  $('#saleDate').onchange=()=>{if(validMovementDate($('#saleDate').value))$('#fiadoDue').value=dueFromDate($('#saleDate').value,Math.max(1,Number(saleSettings.defaultFiadoDays||30)));};
   $('#finishSale').onclick=async()=>{
     const finishBtn=$('#finishSale');
     if(finishBtn?.disabled)return;
+    if(!validMovementDate($('#saleDate').value))return toast('Informe uma data de venda válida, até hoje.');
     if(!cart.length)return toast('Adicione pelo menos um produto.');
     if(!paymentDefs.length||!payment)return toast('Ative uma forma de pagamento em Configurações antes de finalizar a venda.');
     if(payment==='Fiado'&&!selectedClient)return toast('Para vender fiado, selecione um cliente cadastrado.');
-    if(payment==='Fiado'&&!$('#fiadoDue').value)return toast('Informe o vencimento do fiado.');
+    if(payment==='Fiado'&&(!$('#fiadoDue').value||$('#fiadoDue').value<$('#saleDate').value))return toast('Informe o vencimento do fiado.');
 
     const snapshot=structuredClone(data);
     const oldHtml=finishBtn?.innerHTML||'';
@@ -1308,24 +1401,29 @@ function renderVendas(){
       const stockApplied=applySaleStock(stockLines);
       if(!stockApplied.ok){
         data=snapshot;
-        saveLocalCache();
+        saveLocalCache(false);
         toast(`Venda não concluída: estoque insuficiente para ${stockApplied.name}. Disponível: ${qtyLabel(stockApplied.available,stockApplied.unit)}.`);
         return;
       }
 
       const payLabel=payment==='Cartão'?`Cartão - ${cardType}`:payment;
-      const sale={id:uid('VEN'),date:now(),client:selectedClient?clientName(selectedClient):'',clientId:selectedClient,items:cart.reduce((s,x)=>s+x.qty,0),total:grandTotal(),payment:payLabel,paymentType:payment,cardType:payment==='Cartão'?cardType:'',obs:$('#saleObs').value,seller:$('#seller').value,financialStatus:payment==='Fiado'?'Em aberto':'Recebida',receivedAmount:payment==='Fiado'?0:grandTotal(),lines:cart.map(x=>{const p=data.products.find(prod=>prod.id===x.id)||x;const packageCost=Number(p.cost||0);const packageSize=Number(p.packageSize||0);const isFraction=(x.stockMode||'package')==='fraction';const unitCost=isFraction&&packageSize>0?packageCost/packageSize:packageCost;return {productId:x.id,name:x.name,qty:x.qty,unit:x.unit||productUnit(x),stockMode:x.stockMode||'package',price:x.price,discount:x.discount||0,photo:x.photo||'',unitCostSnapshot:unitCost,packageCostSnapshot:packageCost,packageSizeSnapshot:packageSize};})};
+      const sale={id:uid('VEN'),date:movementTimestamp($('#saleDate').value),registeredAt:now(),client:selectedClient?clientName(selectedClient):'',clientId:selectedClient,items:cart.reduce((s,x)=>s+x.qty,0),total:grandTotal(),payment:payLabel,paymentType:payment,cardType:payment==='Cartão'?cardType:'',obs:$('#saleObs').value,seller:$('#seller').value,financialStatus:payment==='Fiado'?'Em aberto':'Recebida',receivedAmount:payment==='Fiado'?0:grandTotal(),lines:cart.map(x=>{const p=data.products.find(prod=>prod.id===x.id)||x;const packageCost=Number(p.cost||0);const packageSize=Number(p.packageSize||0);const isFraction=(x.stockMode||'package')==='fraction';const unitCost=isFraction&&packageSize>0?packageCost/packageSize:packageCost;return {productId:x.id,name:x.name,qty:x.qty,unit:x.unit||productUnit(x),stockMode:x.stockMode||'package',price:x.price,discount:x.discount||0,photo:x.photo||'',unitCostSnapshot:unitCost,packageCostSnapshot:packageCost,packageSizeSnapshot:packageSize};})};
       data.sales.push(sale);
       if(payment==='Fiado'){
         const itemDesc=cart.map(x=>`${qtyLabel(x.qty,x.unit||productUnit(x))} de ${x.name}`).join(', ');
-        data.debts.push({id:uid('FIA'),clientId:selectedClient,saleId:sale.id,description:`Venda fiada • ${itemDesc}`,value:sale.total,balance:sale.total,due:$('#fiadoDue').value,status:'Em aberto',createdAt:now()});
+        data.debts.push({id:uid('FIA'),clientId:selectedClient,saleId:sale.id,description:`Venda fiada • ${itemDesc}`,value:sale.total,balance:sale.total,due:$('#fiadoDue').value,status:'Em aberto',createdAt:sale.date,registeredAt:now()});
       }
 
       const ok=await persistNow();
       if(!ok){
-        data=snapshot;
-        saveLocalCache();
-        toast('Venda não concluída: não foi possível salvar no Supabase. Verifique a conexão e tente novamente.');
+        if(!cloudConflict&&hasPending()&&localStorage.getItem(OWNER_KEY)===tabOwner){
+          toast('Venda registrada localmente, sincronização pendente. Não lance novamente.');
+          renderVendas();
+        }else{
+          data=snapshot;
+          if(localStorage.getItem(OWNER_KEY)===tabOwner)saveLocalCache(false);
+          toast('Venda não confirmada: confira o indicador de sincronização antes de tentar novamente.');
+        }
         return;
       }
 
@@ -1360,7 +1458,7 @@ function renderEstoque(){
     const term=state.search.trim().toLowerCase();
     const hit=!term||[p.name,p.code,p.brand,p.supplier,p.category].some(v=>String(v||'').toLowerCase().includes(term));
     const statusHit=state.status==='Todos'||inventoryStatus(p)===state.status;
-    const supplierHit=state.supplier==='Todos'||String(p.supplier||'')===state.supplier;
+    const supplierHit=state.supplier==='Todos'||sameName(p.supplier,state.supplier);
     const categoryHit=state.category==='Todos'||String(p.category||'')===state.category;
     return hit&&statusHit&&supplierHit&&categoryHit;
   });
@@ -1432,7 +1530,7 @@ function renderEstoque(){
 }
 
 
-function entrySuppliers(){return [...new Set([...(data.products||[]).map(p=>String(p.supplier||'').trim()).filter(Boolean),...(data.entries||[]).map(e=>String(e.supplier||'').trim()).filter(Boolean)])].sort((a,b)=>a.localeCompare(b,'pt-BR'))}
+function entrySuppliers(){return uniqueNames([...(data.products||[]).map(p=>p.supplier),...(data.entries||[]).map(e=>e.supplier)])}
 const entryTotal=e=>Number(e.qty||0)*Number(e.cost||0);
 const entryStatusCount=s=>(data.entries||[]).filter(e=>String(e.status||'')===s).length;
 const entryPendingCount=()=> (data.entries||[]).filter(e=>String(e.status||'')!=='Recebida').length;
@@ -1534,7 +1632,7 @@ function captureEntryDraftFields(){
   renderEntradas.state=state;
   const supplier=$('#entrySupplier'),docType=$('#entryDocType'),nf=$('#entryNf'),date=$('#entryDate'),payment=$('#entryPayment'),obs=$('#entryObs');
   const product=$('#entryProduct'),qty=$('#entryQty'),cost=$('#entryCost');
-  if(supplier)state.supplier=supplier.value.trim();
+  if(supplier)state.supplier=canonicalSupplier(supplier.value);
   if(docType)state.docType=docType.value;
   if(nf)state.nf=nf.value.trim();
   if(date)state.date=date.value;
@@ -1628,7 +1726,7 @@ function entryNewProductForm(){
       name,
       brand:$('#epBrand').value.trim(),
       category,
-      supplier:$('#epSupplier').value.trim(),
+      supplier:canonicalSupplier($('#epSupplier').value),
       unit,
       stock:0,
       min,
@@ -1688,7 +1786,7 @@ function entryForm(e=null){
     const min=isFractionalUnit(productUnit(p))?0.001:1;
     const q=Math.max(min,Number($('#eQty').value||min));
     const cost=Math.max(0,Number($('#eCost').value||0));
-    const supplier=$('#eSup').value.trim();
+    const supplier=canonicalSupplier($('#eSup').value);
     const status=$('#eStatus').value;
     const date=$('#eDate').value;
     if(!supplier||!date)return toast('Informe fornecedor e data.');
@@ -1725,10 +1823,11 @@ function expenseForm(e=null){
   modal(`<h3>${e?'Editar':'Nova'} despesa</h3><div class="form-grid"><label>Data<input id="xDate" type="date" value="${e?.date||today()}"></label><label>Tipo<select id="xType"><option ${e?.type==='Fixa'?'selected':''}>Fixa</option><option ${e?.type!=='Fixa'?'selected':''}>Variável</option></select></label><label>Categoria<select id="xCat">${categories.map(x=>`<option ${x===e?.category?'selected':''}>${x}</option>`).join('')}</select></label><label>Status<select id="xStatus"><option ${e?.status==='Paga'?'selected':''}>Paga</option><option ${e?.status==='Pendente'?'selected':''}>Pendente</option><option ${e?.status==='Vencida'?'selected':''}>Vencida</option></select></label><label class="full">Descrição<input id="xDesc" value="${esc(e?.description||'')}" placeholder="Ex.: Conta de energia elétrica - Maio/2025"></label><label>Fornecedor<input id="xSup" value="${esc(e?.supplier||'')}" placeholder="Fornecedor ou favorecido"></label><label>Pagamento<select id="xPay">${['PIX','Transferência','Cartão de Débito','Cartão de Crédito','Dinheiro','Boleto','Prazo'].map(x=>`<option ${x===e?.payment?'selected':''}>${x}</option>`).join('')}</select></label><label class="full">Valor<input id="xValue" type="number" step="0.01" value="${e?.value??0}"></label></div><div class="stock-modal-actions"><button class="btn outline" id="cancelExpense">Cancelar</button><button class="btn primary" id="saveExpense">Salvar despesa</button></div>`);
   $('#cancelExpense').onclick=closeModal;
   $('#saveExpense').onclick=()=>{
+    if(!$('#xDate').value)return toast('Informe a data da despesa.');
     const v=+$('#xValue').value||0;
     if(v<=0)return toast('Informe o valor.');
-    const obj=e||{id:uid('DES')};
-    Object.assign(obj,{date:$('#xDate').value,type:$('#xType').value,category:$('#xCat').value,description:$('#xDesc').value.trim(),supplier:$('#xSup').value.trim(),payment:$('#xPay').value,value:v,status:$('#xStatus').value});
+    const obj=e||{id:uid('DES'),registeredAt:now()};
+    Object.assign(obj,{date:$('#xDate').value,type:$('#xType').value,category:$('#xCat').value,description:$('#xDesc').value.trim(),supplier:canonicalSupplier($('#xSup').value),payment:$('#xPay').value,value:v,status:$('#xStatus').value});
     if(!e)data.expenses.push(obj);
     if(obj.category&&!data.expenseCategories.includes(obj.category))data.expenseCategories.push(obj.category);
     save();closeModal();toast(e?'Despesa atualizada com sucesso.':'Despesa cadastrada com sucesso.');
@@ -1740,15 +1839,15 @@ function renderEntradas(){
   renderEntradas.state={...entryDraftDefault(),...state};
   const entryFormOpen=renderEntradas.formOpen===true;
   const totalValue=(data.entries||[]).reduce((a,b)=>a+entryTotal(b),0);
-  const activeSuppliers=new Set((data.entries||[]).map(e=>e.supplier).filter(Boolean)).size;
+  const activeSuppliers=new Set((data.entries||[]).map(e=>nameKey(e.supplier)).filter(Boolean)).size;
   const pendingNotes=entryPendingCount();
   const recent=(data.entries||[]).slice().sort((a,b)=>String(b.date).localeCompare(String(a.date))||String(b.id).localeCompare(String(a.id))).slice(0,8);
-  const supplierTotals={};const cutoff=new Date(Date.now()-29*86400000);
-  (data.entries||[]).forEach(e=>{const dt=e.date?new Date(e.date+'T00:00:00'):null;if(dt&&dt>=cutoff)supplierTotals[e.supplier||'Sem fornecedor']=(supplierTotals[e.supplier||'Sem fornecedor']||0)+entryTotal(e)});
-  const topSuppliers=Object.entries(supplierTotals).sort((a,b)=>b[1]-a[1]).slice(0,5);const supplierMax=Math.max(1,...topSuppliers.map(x=>x[1]),1);
+  const cutoff=new Date(Date.now()-29*86400000);
+  const recentEntries=(data.entries||[]).filter(e=>{const dt=e.date?new Date(e.date+'T00:00:00'):null;return dt&&dt>=cutoff});
+  const topSuppliers=groupByName(recentEntries,e=>e.supplier,entryTotal).map(x=>[x.label,x.value]).sort((a,b)=>b[1]-a[1]).slice(0,5);const supplierMax=Math.max(1,...topSuppliers.map(x=>x[1]),1);
   const categoryTotals={};(data.entries||[]).forEach(e=>{const c=entryCategory(e);categoryTotals[c]=(categoryTotals[c]||0)+entryTotal(e)});
   let categoryEntries=Object.entries(categoryTotals).sort((a,b)=>b[1]-a[1]);if(categoryEntries.length>6){const head=categoryEntries.slice(0,5);const rest=categoryEntries.slice(5).reduce((s,x)=>s+x[1],0);categoryEntries=[...head,['Outros',rest]]}
-  const catTotal=Math.max(0,categoryEntries.reduce((s,x)=>s+x[1],0));const catColors=['#0b7b49','#4ea969','#a1cc6c','#efae35','#b97a44','#c7ceca'];let acc=0;
+  const catTotal=Math.max(0,categoryEntries.reduce((s,x)=>s+x[1],0));const catColors=['#23854F','#F0B429','#2B7BB9','#C2412D','#7A4FB5','#BFC8C1'];let acc=0;
   const conic=categoryEntries.length?categoryEntries.map((x,i)=>{const start=acc;acc+=catTotal?x[1]/catTotal*100:0;return `${catColors[i%catColors.length]} ${start}% ${acc}%`}).join(', '):'#e9efeb 0 100%';
   const draftTotal=(state.items||[]).reduce((s,item)=>s+Number(item.qty||0)*Number(item.cost||0),0);
   const freightValue=Math.max(0,Number(state.freight||0));
@@ -1766,7 +1865,7 @@ function renderEntradas(){
   <div class="entry-layout">
     <div class="card entry-table-card">
       <div class="entry-section-head"><div><h2>Últimas Entradas</h2><p>Compras e recebimentos que movimentam o estoque.</p></div><a href="#" id="viewAllEntries">Ver todas →</a></div>
-      <div class="table-wrap entry-table-wrap"><table class="table entry-table"><thead><tr><th>Documento</th><th>Data</th><th>Fornecedor</th><th>Produto</th><th>Qtd</th><th>Custo Unit.</th><th>Total</th><th>Pagamento</th><th>Status</th><th>Ações</th></tr></thead><tbody>${recent.map(e=>`<tr><td><strong>${esc(e.nf||'-')}</strong><small class="entry-doc-type">${esc(e.docType||'Documento')}</small></td><td>${esc(e.date||'-')}</td><td>${esc(e.supplier||'-')}</td><td>${esc(e.product||'-')}</td><td>${esc(qtyLabel(e.qty,e.unit||productUnit(data.products.find(p=>p.id===e.productId))))}</td><td>${money(e.cost)}</td><td><strong>${money(entryTotal(e))}</strong></td><td>${esc(e.payment||'-')}${e.expenseId?'<small class="entry-expense-linked">Despesa vinculada</small>':''}</td><td>${badge(e.status||'Recebida')}</td><td><div class="stock-actions">${e.status!=='Recebida'?`<button class="icon-btn" data-receive-entry="${e.id}" title="Receber mercadoria">${ic('check')}</button>`:''}<button class="icon-btn" data-edit-entry="${e.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-del-entry="${e.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('')||`<tr><td colspan="10"><div class="empty stock-empty-inline">Nenhuma entrada registrada ainda.</div></td></tr>`}</tbody></table></div>
+      <div class="table-wrap entry-table-wrap"><table class="table entry-table"><thead><tr><th>Documento</th><th>Data</th><th>Fornecedor</th><th>Produto</th><th>Qtd</th><th>Custo Unit.</th><th>Total</th><th>Pagamento</th><th>Status</th><th>Ações</th></tr></thead><tbody>${recent.map(e=>`<tr><td><strong>${esc(e.nf||'-')}</strong><small class="entry-doc-type">${esc(e.docType||'Documento')}</small></td><td>${esc(dateBR(e.date))}</td><td>${esc(e.supplier||'-')}</td><td>${esc(e.product||'-')}</td><td>${esc(qtyLabel(e.qty,e.unit||productUnit(data.products.find(p=>p.id===e.productId))))}</td><td>${money(e.cost)}</td><td><strong>${money(entryTotal(e))}</strong></td><td>${esc(e.payment||'-')}${e.expenseId?'<small class="entry-expense-linked">Despesa vinculada</small>':''}</td><td>${badge(e.status||'Recebida')}</td><td><div class="stock-actions">${e.status!=='Recebida'?`<button class="icon-btn" data-receive-entry="${e.id}" title="Receber mercadoria">${ic('check')}</button>`:''}<button class="icon-btn" data-edit-entry="${e.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-del-entry="${e.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('')||`<tr><td colspan="10"><div class="empty stock-empty-inline">Nenhuma entrada registrada ainda.</div></td></tr>`}</tbody></table></div>
     </div>
     <section class="card entry-form-card">
       <div class="entry-form-head"><div class="entry-form-title"><span class="entry-form-icon">${ic('plus')}</span><div><h2>Nova Entrada</h2><p>Registre uma compra, mesmo quando não houver nota fiscal.</p></div></div></div>
@@ -2009,7 +2108,7 @@ function renderDespesas(){
   const categoryTotals={};filtered.forEach(e=>categoryTotals[e.category||'Outros']=(categoryTotals[e.category||'Outros']||0)+Number(e.value||0));
   let cats=Object.entries(categoryTotals).sort((a,b)=>b[1]-a[1]);if(cats.length>6){cats=[...cats.slice(0,5),['Outros',cats.slice(5).reduce((s,x)=>s+x[1],0)]]}
   const catTotal=Math.max(0,cats.reduce((s,x)=>s+x[1],0));
-  const palette=['#2e8e59','#58bc72','#5e93d9','#f0a934','#c9793b','#835fc5','#bbc6be'];
+  const palette=['#23854F','#F0B429','#2B7BB9','#C2412D','#7A4FB5','#1F8F8A','#BFC8C1'];
   let acc=0;const conic=cats.length?cats.map((x,i)=>{const a=acc;acc+=x[1]/catTotal*100;return `${palette[i%palette.length]} ${a}% ${acc}%`}).join(', '):'#e8efea 0 100%';
   const rows=filtered.map(e=>{const meta=expenseCategoryMeta(e.category);const pay=expensePaymentMeta(e.payment);return `<tr><td>${formatDateBR(e.date)}</td><td><span class="expense-cat-badge ${meta.className}"><i>${ic(meta.icon)}</i>${esc(e.category||'Outros')}</span></td><td><div class="expense-description"><strong>${esc(e.description||'-')}</strong>${e.receiptName?`<small>${ic('paperclip')} ${esc(e.receiptName)}</small>`:''}</div></td><td>${esc(e.supplier||'-')}</td><td><span class="expense-pay-badge"><i>${ic(pay.icon)}</i>${esc(pay.label)}</span></td><td><strong>${money(e.value||0)}</strong></td><td><span class="expense-status ${expenseStatusClass(e.status)}">${esc(e.status||'-')}</span></td><td><div class="stock-actions"><button class="icon-btn" data-edit-expense="${e.id}" title="Editar">${ic('edit')}</button><button class="icon-btn" data-receipt-expense="${e.id}" title="Comprovante">${ic('paperclip')}</button><button class="icon-btn danger" data-del-expense="${e.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`}).join('');
   $('#page').innerHTML=`
@@ -2084,12 +2183,17 @@ function clientForm(c=null){
 function debtForm(d=null,clientId=''){
   if(!data.clients.length)return toast('Cadastre um cliente primeiro.');
   const saleLinked=!!d?.saleId;
-  modal(`<h3>${d?'Editar':'Novo'} fiado</h3><p class="modal-subtitle">${saleLinked?'Fiado vinculado a uma venda: altere somente descrição e vencimento.':'Escolha o cliente, informe o valor e defina o vencimento.'}</p><div class="form-grid"><label class="full">Cliente<select id="dClient" ${saleLinked?'disabled':''}>${data.clients.slice().sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(c=>`<option value="${c.id}" ${(c.id===(d?.clientId||clientId))?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label class="full">Descrição<input id="dDesc" value="${esc(d?.description||'')}" placeholder="Ex.: Compra de ração, sementes, medicamento..."></label><label>Valor<input id="dValue" type="number" step="0.01" min="0.01" value="${d?.value??0}" ${saleLinked?'disabled':''}></label><label>Vencimento<input id="dDue" type="date" value="${d?.due||today()}"></label></div><div class="stock-modal-actions"><button class="btn outline" id="cancelDebt">Cancelar</button><button class="btn primary" id="saveDebt">Salvar fiado</button></div>`);
+  modal(`<h3>${d?'Editar':'Novo'} fiado</h3><p class="modal-subtitle">${saleLinked?'Fiado vinculado a uma venda: altere somente descrição e vencimento.':'Escolha o cliente, informe o valor e defina o vencimento.'}</p><div class="form-grid"><label class="full">Cliente<select id="dClient" ${saleLinked?'disabled':''}>${data.clients.slice().sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(c=>`<option value="${c.id}" ${(c.id===(d?.clientId||clientId))?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label class="full">Descrição<input id="dDesc" value="${esc(d?.description||'')}" placeholder="Ex.: Compra de ração, sementes, medicamento..."></label><label>Valor<input id="dValue" type="number" step="0.01" min="0.01" value="${d?.value??0}" ${saleLinked?'disabled':''}></label><label>Data do fiado<input id="dDate" type="date" max="${today()}" value="${esc(String(d?.createdAt||today()).slice(0,10))}" ${saleLinked?'disabled':''}></label><label>Vencimento<input id="dDue" type="date" value="${d?.due||today()}"></label></div><div class="stock-modal-actions"><button class="btn outline" id="cancelDebt">Cancelar</button><button class="btn primary" id="saveDebt">Salvar fiado</button></div>`);
   $('#cancelDebt').onclick=closeModal;
   $('#saveDebt').onclick=()=>{
+    const debtDate=$('#dDate').value;
+    if(!saleLinked&&!validMovementDate(debtDate))return toast('Informe uma data válida, até hoje.');
+    if(!$('#dDue').value||$('#dDue').value<debtDate)return toast('Confira o vencimento do fiado.');
+    if(!saleLinked&&d&&data.payments.some(p=>p.debtId===d.id&&String(p.date).slice(0,10)<debtDate))return toast('A data não pode ficar depois de um pagamento.');
     const v=saleLinked?Number(d.value||0):(+$('#dValue').value||0);
     if(v<=0)return toast('Informe o valor do fiado.');
     const obj=d||{id:uid('FIA'),balance:v,status:'Em aberto',createdAt:now()};
+    if(!saleLinked){obj.registeredAt=obj.registeredAt||obj.createdAt;obj.createdAt=movementTimestamp(debtDate,obj.createdAt);}
     const oldValue=Number(d?.value||v), oldBalance=Number(d?.balance||v);
     Object.assign(obj,{clientId:saleLinked?d.clientId:$('#dClient').value,description:$('#dDesc').value.trim()||'Venda fiada',value:v,due:$('#dDue').value});
     if(d){
@@ -2107,11 +2211,12 @@ function paymentForm(d){
   modal(`<h3>Registrar pagamento</h3><p class="modal-subtitle">Baixe total ou parcialmente o saldo do fiado.</p><div class="mini-grid"><div class="mini"><small>Cliente</small><strong>${esc(client?.name||'Cliente')}</strong></div><div class="mini"><small>Saldo atual</small><strong>${money(d.balance)}</strong></div></div><div class="form-grid"><label>Valor recebido<input id="payValue" type="number" step="0.01" min="0.01" max="${d.balance}" value="${d.balance}"></label><label>Forma de pagamento<select id="payMethod"><option>PIX</option><option>Dinheiro</option><option>Cartão - Crédito</option><option>Cartão - Débito</option><option>Transferência</option></select></label><label>Data<input id="payDate" type="date" value="${today()}"></label><label class="full">Observação<input id="payObs" placeholder="Opcional"></label></div><div class="stock-modal-actions"><button class="btn outline" id="cancelPay">Cancelar</button><button class="btn primary" id="savePay">Registrar pagamento</button></div>`);
   $('#cancelPay').onclick=closeModal;
   $('#savePay').onclick=()=>{
+    if(!validMovementDate($('#payDate').value)||$('#payDate').value<String(d.createdAt||'').slice(0,10))return toast('Informe uma data entre a compra e hoje.');
     const v=+$('#payValue').value||0;
     if(v<=0||v>Number(d.balance||0))return toast('Informe um valor válido.');
     d.balance=Math.max(0,Number(d.balance||0)-v);
     d.status=d.balance===0?'Pago':'Em aberto';
-    data.payments.push({id:uid('PAG'),debtId:d.id,saleId:d.saleId||'',date:$('#payDate').value,value:v,method:$('#payMethod').value,obs:$('#payObs').value.trim()});
+    data.payments.push({id:uid('PAG'),registeredAt:now(),debtId:d.id,saleId:d.saleId||'',date:$('#payDate').value,value:v,method:$('#payMethod').value,obs:$('#payObs').value.trim()});
     syncSaleFromDebt(d);
     save();closeModal();renderFiados();
   }
@@ -2187,7 +2292,7 @@ function renderClientes(){
 
   refreshClientList();
 }
-function renderFiados(){
+function renderFiadosLegacy(){
   const state=renderFiados.state||{search:'',status:'Todos',due:'Todos',selectedClientId:'',page:1};
   renderFiados.state=state;
   const open=data.debts.filter(d=>d.status!=='Pago'&&Number(d.balance||0)>0);
@@ -2228,10 +2333,10 @@ function renderFiados(){
     <div class="card debt-list-card">
       <div class="debt-tabs"><a class="active" href="fiados.html">${ic('credit')}Contas a Receber (Fiados)</a><a href="clientes.html">${ic('users')}Clientes</a><button class="btn primary" id="newDebt">${ic('cart')}Nova Venda Fiada</button></div>
       <div class="debt-toolbar"><label class="debt-search"><i>${ic('report')}</i><input id="debtSearch" value="${esc(state.search)}" placeholder="Buscar cliente, telefone, CPF/CNPJ ou descrição..."></label><select id="debtStatus"><option ${state.status==='Todos'?'selected':''}>Todos</option><option ${state.status==='Em atraso'?'selected':''}>Em atraso</option><option ${state.status==='A vencer'?'selected':''}>A vencer</option><option ${state.status==='Em dia'?'selected':''}>Em dia</option><option ${state.status==='Pago'?'selected':''}>Pago</option></select><select id="debtDue"><option ${state.due==='Todos'?'selected':''}>Todos</option><option ${state.due==='Vencidos'?'selected':''}>Vencidos</option><option ${state.due==='Próximos 7 dias'?'selected':''}>Próximos 7 dias</option><option ${state.due==='Pagos'?'selected':''}>Pagos</option></select></div>
-      <div class="table-wrap debt-table-wrap"><table class="table debt-table"><thead><tr><th>Cliente</th><th>Telefone</th><th>Vencimento</th><th>Valor</th><th>Saldo</th><th>Status</th><th>Ações</th></tr></thead><tbody>${view.map(d=>{const c=data.clients.find(x=>x.id===d.clientId);const status=debtStatusLabel(d);const days=d.due?Math.ceil((new Date(d.due+'T23:59:59')-new Date())/86400000):null;return `<tr class="${state.selectedClientId===d.clientId?'selected-row':''}" data-select-client="${d.clientId}"><td><div class="client-name-cell"><span class="client-avatar-sm">${clientInitials(c?.name||'CL')}</span><strong>${esc(c?.name||'Cliente')}</strong></div></td><td>${esc(formatPhoneBR(c?.phone))}</td><td>${esc(d.due||'-')}${days!==null&&d.status!=='Pago'?`<small class="due-note ${days<0?'late':''}">${days<0?`${Math.abs(days)} dia(s) de atraso`:`${days} dia(s)`}</small>`:''}</td><td>${money(d.value)}</td><td><strong>${money(d.balance)}</strong></td><td><span class="debt-status ${debtStatusClass(d)}">${status}</span></td><td><div class="stock-actions">${d.status!=='Pago'?`<button class="icon-btn" data-pay-debt="${d.id}" title="Registrar pagamento">${ic('wallet')}</button>`:''}<button class="icon-btn" data-edit-debt="${d.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-del-debt="${d.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`}).join('')||`<tr><td colspan="7"><div class="empty stock-empty-inline">Nenhum fiado encontrado.</div></td></tr>`}</tbody></table></div>
+      <div class="table-wrap debt-table-wrap"><table class="table debt-table"><thead><tr><th>Cliente</th><th>Telefone</th><th>Vencimento</th><th>Valor</th><th>Saldo</th><th>Status</th><th>Ações</th></tr></thead><tbody>${view.map(d=>{const c=data.clients.find(x=>x.id===d.clientId);const status=debtStatusLabel(d);const days=d.due?Math.ceil((new Date(d.due+'T23:59:59')-new Date())/86400000):null;return `<tr class="${state.selectedClientId===d.clientId?'selected-row':''}" data-select-client="${d.clientId}"><td><div class="client-name-cell"><span class="client-avatar-sm">${clientInitials(c?.name||'CL')}</span><strong>${esc(c?.name||'Cliente')}</strong></div></td><td>${esc(formatPhoneBR(c?.phone))}</td><td>${esc(dateBR(d.due))}${days!==null&&d.status!=='Pago'?`<small class="due-note ${days<0?'late':''}">${days<0?`${Math.abs(days)} dia(s) de atraso`:`${days} dia(s)`}</small>`:''}</td><td>${money(d.value)}</td><td><strong>${money(d.balance)}</strong></td><td><span class="debt-status ${debtStatusClass(d)}">${status}</span></td><td><div class="stock-actions">${d.status!=='Pago'?`<button class="icon-btn" data-pay-debt="${d.id}" title="Registrar pagamento">${ic('wallet')}</button>`:''}<button class="icon-btn" data-edit-debt="${d.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-del-debt="${d.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`}).join('')||`<tr><td colspan="7"><div class="empty stock-empty-inline">Nenhum fiado encontrado.</div></td></tr>`}</tbody></table></div>
       <div class="stock-pagination"><span>Exibindo ${filtered.length?start+1:0} a ${Math.min(start+perPage,filtered.length)} de ${filtered.length} registro(s)</span><div class="stock-page-buttons">${Array.from({length:pages},(_,i)=>i+1).map(n=>`<button class="${n===state.page?'active':''}" data-debt-page="${n}">${n}</button>`).join('')}</div></div>
     </div>
-    <aside class="card debt-client-card">${selectedClient?`<div class="debt-client-head"><div class="client-avatar-lg">${clientInitials(selectedClient.name)}</div><div><h2>${esc(selectedClient.name)}</h2><span class="client-active-badge">Cliente ativo</span></div></div><div class="client-contact-list"><div>${ic('users')}<span>${esc(formatPhoneBR(selectedClient.phone))}</span></div><div>${ic('report')}<span>${esc(selectedClient.email||'-')}</span></div><div>${ic('report')}<span>${esc(selectedClient.document||'-')}</span></div><div>${ic('report')}<span>${esc(selectedClient.city||'-')}</span></div></div><div class="client-debt-summary"><div class="danger"><small>Total em Aberto</small><strong>${money(selectedTotal)}</strong></div><div class="danger"><small>Em Atraso</small><strong>${money(selectedLate)}</strong></div><div class="success"><small>A Vencer</small><strong>${money(selectedSoon)}</strong></div></div><div class="client-debt-actions"><button class="btn primary" id="paySelectedClient">${ic('wallet')}Registrar Pagamento</button><button class="btn outline" id="newSelectedDebt">${ic('cart')}Nova Venda Fiada</button><button class="btn outline" id="editSelectedClient">${ic('edit')}Editar Cliente</button><a class="btn outline" href="clientes.html">${ic('users')}Ver Cadastro</a></div><div class="client-history-tabs"><button class="active">Compras Fiadas em Aberto</button></div><div class="client-sale-lines">${selectedOpen.slice(0,4).map(d=>{const s=data.sales.find(x=>x.id===d.saleId);return `<div class="client-sale-line"><div><strong>${esc(s?String(s.id).slice(-6):'Fiado')}</strong><small>${esc((s?.lines||[]).map(l=>`${l.qty}x ${l.name}`).join(', ')||d.description||'Venda fiada')}</small></div><span>${money(d.balance)}</span></div>`}).join('')||'<div class="small-empty">Nenhuma compra fiada em aberto.</div>'}</div><div class="client-history-tabs"><button class="active">Histórico de Pagamentos</button></div><div class="client-payment-history">${payments.slice(0,6).map(p=>`<div class="payment-history-row"><span>${esc(p.date||'-')}</span><span>${esc(p.method||'Pagamento')}</span><strong>${money(p.value)}</strong></div>`).join('')||'<div class="small-empty">Nenhum pagamento registrado.</div>'}</div>`:`<div class="empty client-detail-empty">Cadastre um cliente para começar a controlar os fiados.</div>`}</aside>
+    <aside class="card debt-client-card">${selectedClient?`<div class="debt-client-head"><div class="client-avatar-lg">${clientInitials(selectedClient.name)}</div><div><h2>${esc(selectedClient.name)}</h2><span class="client-active-badge">Cliente ativo</span></div></div><div class="client-contact-list"><div>${ic('users')}<span>${esc(formatPhoneBR(selectedClient.phone))}</span></div><div>${ic('report')}<span>${esc(selectedClient.email||'-')}</span></div><div>${ic('report')}<span>${esc(selectedClient.document||'-')}</span></div><div>${ic('report')}<span>${esc(selectedClient.city||'-')}</span></div></div><div class="client-debt-summary"><div class="danger"><small>Total em Aberto</small><strong>${money(selectedTotal)}</strong></div><div class="danger"><small>Em Atraso</small><strong>${money(selectedLate)}</strong></div><div class="success"><small>A Vencer</small><strong>${money(selectedSoon)}</strong></div></div><div class="client-debt-actions"><button class="btn primary" id="paySelectedClient">${ic('wallet')}Registrar Pagamento</button><button class="btn outline" id="newSelectedDebt">${ic('cart')}Nova Venda Fiada</button><button class="btn outline" id="editSelectedClient">${ic('edit')}Editar Cliente</button><a class="btn outline" href="clientes.html">${ic('users')}Ver Cadastro</a></div><div class="client-history-tabs"><button class="active">Compras Fiadas em Aberto</button></div><div class="client-sale-lines">${selectedOpen.slice(0,4).map(d=>{const s=data.sales.find(x=>x.id===d.saleId);return `<div class="client-sale-line"><div><strong>${esc(s?String(s.id).slice(-6):'Fiado')}</strong><small>${esc((s?.lines||[]).map(l=>`${l.qty}x ${l.name}`).join(', ')||d.description||'Venda fiada')}</small></div><span>${money(d.balance)}</span></div>`}).join('')||'<div class="small-empty">Nenhuma compra fiada em aberto.</div>'}</div><div class="client-history-tabs"><button class="active">Histórico de Pagamentos</button></div><div class="client-payment-history">${payments.slice(0,6).map(p=>`<div class="payment-history-row"><span>${esc(dateBR(p.date))}</span><span>${esc(p.method||'Pagamento')}</span><strong>${money(p.value)}</strong></div>`).join('')||'<div class="small-empty">Nenhum pagamento registrado.</div>'}</div>`:`<div class="empty client-detail-empty">Cadastre um cliente para começar a controlar os fiados.</div>`}</aside>
   </div>`;
   $('#newDebt').onclick=()=>location.href='vendas.html';
   let debtSearchTimer;
@@ -2266,6 +2371,96 @@ function renderFiados(){
   }
 }
 
+// Visão consolidada: uma linha por ID de cliente, sem modificar os registros financeiros.
+function renderFiados(){
+  const state=renderFiados.state||(renderFiados.state={search:'',status:'Todos',due:'Todos',page:1,clientId:''});
+  const open=data.debts.filter(d=>debtStatusLabel(d)!=='Pago');
+  const late=open.filter(debtIsLate);
+  const total=open.reduce((s,d)=>s+Number(d.balance||0),0);
+  const lateTotal=late.reduce((s,d)=>s+Number(d.balance||0),0);
+  const soonTotal=open.filter(debtIsSoon).reduce((s,d)=>s+Number(d.balance||0),0);
+  const fmtDate=v=>v?dateBR(String(v).slice(0,10)):'-';
+  const saleFor=d=>data.sales.find(s=>s.id===d.saleId);
+  const debtItems=d=>{
+    const sale=saleFor(d);
+    return (sale?.lines||[]).map(l=>`${l.qty}x ${l.name}`).join(', ')||d.description||'Venda fiada';
+  };
+  const clientDebts=id=>data.debts.filter(d=>d.clientId===id);
+  const matching=data.debts.filter(d=>{
+    const c=data.clients.find(x=>x.id===d.clientId);
+    const term=state.search.trim().toLocaleLowerCase('pt-BR');
+    const text=`${c?.name||''} ${c?.phone||''} ${c?.document||''} ${d.description||''} ${debtItems(d)}`.toLocaleLowerCase('pt-BR');
+    if(term&&!text.includes(term))return false;
+    if(state.status!=='Todos'&&debtStatusLabel(d)!==state.status)return false;
+    if(state.due==='Vencidos'&&!debtIsLate(d))return false;
+    if(state.due==='Próximos 7 dias'&&!debtIsSoon(d))return false;
+    if(state.due==='Pagos'&&debtStatusLabel(d)!=='Pago')return false;
+    return true;
+  });
+  const ids=[...new Set(matching.map(d=>d.clientId))];
+  const clients=ids.map(id=>{
+    const c=data.clients.find(x=>x.id===id);
+    const all=clientDebts(id),pending=all.filter(d=>debtStatusLabel(d)!=='Pago');
+    const balances=pending.reduce((s,d)=>s+Number(d.balance||0),0);
+    const earliest=pending.filter(d=>d.due).sort((a,b)=>String(a.due).localeCompare(String(b.due)))[0];
+    const status=pending.some(debtIsLate)?'Em atraso':pending.some(debtIsSoon)?'A vencer':pending.length?'Em dia':'Pago';
+    return {id,c,all,pending,balances,earliest,status};
+  }).sort((a,b)=>a.status==='Em atraso'&&b.status!=='Em atraso'?-1:b.status==='Em atraso'&&a.status!=='Em atraso'?1:(a.c?.name||'').localeCompare(b.c?.name||'','pt-BR'));
+  const perPage=10,pages=Math.max(1,Math.ceil(clients.length/perPage));
+  state.page=Math.min(state.page,pages);
+  const start=(state.page-1)*perPage,visible=clients.slice(start,start+perPage);
+  const selected=data.clients.find(c=>c.id===state.clientId);
+  const selectedDebts=selected?clientDebts(selected.id).slice().sort((a,b)=>String(b.createdAt||b.due||'').localeCompare(String(a.createdAt||a.due||''))):[];
+  const payments=selected?clientPayments(selected.id):[];
+  const control=`<div class="debt-tabs"><a class="active" href="fiados.html">${ic('credit')}Contas a Receber (Fiados)</a><a href="clientes.html">${ic('users')}Clientes</a><button class="btn primary" id="newDebt">${ic('cart')}Nova Venda Fiada</button></div>`;
+  const kpis=`<div class="grid debt-kpis">
+    <article class="card stock-stat-card"><div class="stock-stat-copy"><small>Total em Aberto</small><strong>${money(total)}</strong></div></article>
+    <article class="card stock-stat-card"><div class="stock-stat-copy"><small>Em Atraso</small><strong>${money(lateTotal)}</strong><div class="trend bad">${new Set(late.map(d=>d.clientId)).size} cliente(s)</div></div></article>
+    <article class="card stock-stat-card"><div class="stock-stat-copy"><small>A Vencer em 7 Dias</small><strong>${money(soonTotal)}</strong></div></article>
+    <article class="card stock-stat-card"><div class="stock-stat-copy"><small>Clientes com Fiados</small><strong>${new Set(data.debts.map(d=>d.clientId)).size}</strong></div></article>
+  </div>`;
+  let body='';
+  if(selected){
+    const pending=selectedDebts.filter(d=>debtStatusLabel(d)!=='Pago');
+    const pendingSum=pending.reduce((s,d)=>s+Number(d.balance||0),0);
+    const overdue=pending.filter(debtIsLate).reduce((s,d)=>s+Number(d.balance||0),0);
+    body=`<div class="card debt-client-full">
+      <div class="debt-detail-top"><button class="btn outline" id="backDebtClients">${ic('arrow-left')} Voltar aos clientes</button><h2>${esc(selected.name)}</h2><span class="client-active-badge">${selectedDebts.length} compra(s)</span></div>
+      <div class="client-contact-list"><div>${ic('users')} ${esc(formatPhoneBR(selected.phone))}</div><div>CPF/CNPJ: ${esc(selected.document||'-')}</div></div>
+      <div class="client-debt-summary"><div class="danger"><small>Total em aberto</small><strong>${money(pendingSum)}</strong></div><div class="danger"><small>Em atraso</small><strong>${money(overdue)}</strong></div><div class="success"><small>A vencer</small><strong>${money(pendingSum-overdue)}</strong></div></div>
+      <div class="debt-detail-actions"><button class="btn primary" id="clientNewSale">${ic('cart')} Nova Venda Fiada</button><button class="btn outline" id="clientEdit">${ic('edit')} Editar Cliente</button></div>
+      <h3>Histórico de compras e vencimentos</h3>
+      <div class="table-wrap"><table class="table debt-table"><thead><tr><th>Compra</th><th>Produtos / descrição</th><th>Vencimento</th><th>Valor</th><th>Saldo</th><th>Status</th><th>Ações</th></tr></thead><tbody>${selectedDebts.map(d=>{
+        const sale=saleFor(d),status=debtStatusLabel(d);
+        return `<tr><td>${esc(fmtDate(sale?.date||d.createdAt))}<small class="due-note">${esc(sale?.id?String(sale.id).slice(-8):'Registro manual')}</small></td><td class="debt-products">${esc(debtItems(d))}</td><td>${esc(fmtDate(d.due))}</td><td>${money(d.value)}</td><td><strong>${money(d.balance)}</strong></td><td><span class="debt-status ${debtStatusClass(d)}">${status}</span></td><td><div class="stock-actions">${status!=='Pago'?`<button class="icon-btn" data-pay-debt="${esc(d.id)}" title="Registrar pagamento">${ic('wallet')}</button>`:''}<button class="icon-btn" data-edit-debt="${esc(d.id)}" title="Editar vencimento ou fiado">${ic('edit')}</button>${!d.saleId?`<button class="icon-btn danger" data-del-debt="${esc(d.id)}" title="Excluir fiado manual">${ic('trash')}</button>`:''}</div></td></tr>`;
+      }).join('')||'<tr><td colspan="7">Nenhuma compra registrada.</td></tr>'}</tbody></table></div>
+      <h3>Histórico de pagamentos</h3><div class="table-wrap"><table class="table debt-table"><thead><tr><th>Data</th><th>Forma</th><th>Valor</th><th>Observação</th></tr></thead><tbody>${payments.map(p=>`<tr><td>${esc(fmtDate(p.date))}</td><td>${esc(p.method||'-')}</td><td>${money(p.value)}</td><td>${esc(p.obs||'-')}</td></tr>`).join('')||'<tr><td colspan="4">Nenhum pagamento registrado.</td></tr>'}</tbody></table></div>
+    </div>`;
+  }else{
+    body=`<div class="card debt-list-card">${control}
+      <div class="debt-toolbar"><label class="debt-search"><i>${ic('report')}</i><input id="debtSearch" value="${esc(state.search)}" placeholder="Buscar cliente, telefone, CPF/CNPJ ou produto..."></label><select id="debtStatus">${['Todos','Em atraso','A vencer','Em dia','Pago'].map(s=>`<option ${state.status===s?'selected':''}>${s}</option>`).join('')}</select><select id="debtDue">${['Todos','Vencidos','Próximos 7 dias','Pagos'].map(s=>`<option ${state.due===s?'selected':''}>${s}</option>`).join('')}</select></div>
+      <div class="table-wrap"><table class="table debt-table"><thead><tr><th>Cliente</th><th>Telefone</th><th>Compras</th><th>Próximo vencimento</th><th>Saldo em aberto</th><th>Status</th><th>Detalhes</th></tr></thead><tbody>${visible.map(x=>`<tr data-open-debt-client="${esc(x.id)}"><td><div class="client-name-cell"><span class="client-avatar-sm">${clientInitials(x.c?.name||'CL')}</span><strong>${esc(x.c?.name||'Cliente não cadastrado')}</strong></div></td><td>${esc(formatPhoneBR(x.c?.phone))}</td><td>${x.all.length}</td><td>${esc(fmtDate(x.earliest?.due))}</td><td><strong>${money(x.balances)}</strong></td><td><span class="debt-status ${x.status==='Em atraso'?'danger':x.status==='A vencer'?'warn':x.status==='Pago'?'success':'normal'}">${x.status}</span></td><td><button class="btn outline" data-open-detail="${esc(x.id)}">Ver histórico</button></td></tr>`).join('')||'<tr><td colspan="7">Nenhum cliente encontrado.</td></tr>'}</tbody></table></div>
+      <div class="stock-pagination"><span>Exibindo ${clients.length?start+1:0} a ${Math.min(start+perPage,clients.length)} de ${clients.length} cliente(s)</span><div class="stock-page-buttons">${Array.from({length:pages},(_,i)=>i+1).map(n=>`<button class="${n===state.page?'active':''}" data-debt-page="${n}">${n}</button>`).join('')}</div></div>
+    </div>`;
+  }
+  $('#page').innerHTML=kpis+body;
+  if($('#newDebt'))$('#newDebt').onclick=()=>location.href='vendas.html';
+  if(selected){
+    $('#backDebtClients').onclick=()=>{state.clientId='';renderFiados()};
+    $('#clientNewSale').onclick=()=>{sessionStorage.setItem('pdv_prefill_client',selected.id);location.href='vendas.html'};
+    $('#clientEdit').onclick=()=>clientForm(selected);
+    $$('[data-pay-debt]').forEach(b=>b.onclick=()=>paymentForm(data.debts.find(d=>d.id===b.dataset.payDebt)));
+    $$('[data-edit-debt]').forEach(b=>b.onclick=()=>debtForm(data.debts.find(d=>d.id===b.dataset.editDebt)));
+    $$('[data-del-debt]').forEach(b=>b.onclick=()=>{const d=data.debts.find(x=>x.id===b.dataset.delDebt);if(!d||d.saleId||!confirm('Excluir este fiado manual?'))return;data.payments=data.payments.filter(p=>p.debtId!==d.id);data.debts=data.debts.filter(x=>x!==d);save();renderFiados()});
+  }else{
+    const input=$('#debtSearch');let timer;
+    input.oninput=e=>{state.search=e.target.value;state.page=1;const pos=e.target.selectionStart;clearTimeout(timer);timer=setTimeout(()=>{renderFiados();const next=$('#debtSearch');next?.focus();try{next?.setSelectionRange(pos,pos)}catch(_){}},160)};
+    $('#debtStatus').onchange=e=>{state.status=e.target.value;state.page=1;renderFiados()};
+    $('#debtDue').onchange=e=>{state.due=e.target.value;state.page=1;renderFiados()};
+    $$('[data-debt-page]').forEach(b=>b.onclick=()=>{state.page=Number(b.dataset.debtPage);renderFiados()});
+    $$('[data-open-debt-client]').forEach(row=>row.onclick=()=>{state.clientId=row.dataset.openDebtClient;renderFiados()});
+  }
+}
 function analyticsDate(v){return String(v||'').slice(0,10)}
 function analyticsInRange(v,start,end){const d=analyticsDate(v);return (!start||d>=start)&&(!end||d<=end)}
 function analyticsMonthKey(v){return analyticsDate(v).slice(0,7)}
@@ -2298,21 +2493,23 @@ function analyticsSaleCost(line){return analyticsSaleUnitCost(line)*Number(line?
 function analyticsSaleRevenue(line){return (Number(line?.price||0)*Number(line?.qty||0))-Number(line?.discount||0)}
 function analyticsFmt(v){return Number(v||0).toLocaleString('pt-BR',{maximumFractionDigits:0})}
 function analyticsPct(v){return `${Number(v||0).toFixed(1).replace('.',',')}%`}
-function analyticsHorizontalBars(items,valueFormatter=money){
+function analyticsHorizontalBars(items,valueFormatter=money,color=CHART_COLORS[0]){
   if(!items.length)return '<div class="analytics-empty">Sem dados para o período selecionado.</div>';
   const max=Math.max(1,...items.map(x=>Number(x.value||0)));
-  return `<div class="analytics-hbars">${items.map((x,i)=>`<div class="analytics-hrow"><div class="analytics-hlabel"><span>${esc(x.label)}</span><b>${valueFormatter(x.value)}</b></div><div class="analytics-track"><span style="width:${Math.max(3,Number(x.value||0)/max*100)}%"></span></div>${x.sub?`<small>${esc(x.sub)}</small>`:''}</div>`).join('')}</div>`;
+  const total=items.reduce((s,x)=>s+Math.max(0,Number(x.value||0)),0);
+  const colorOf=i=>Array.isArray(color)?color[i%color.length]:color;
+  return `<div class="analytics-hbars">${items.map((x,i)=>`<div class="analytics-hrow"><div class="analytics-hlabel"><span>${esc(x.label)}</span><b>${valueFormatter(x.value)}${total>0&&items.length>1?`<i class="an-share">${analyticsPct(Math.max(0,Number(x.value||0))/total*100)}</i>`:''}</b></div><div class="analytics-track"><span style="--bar:${colorOf(i)};width:${Math.max(3,Number(x.value||0)/max*100)}%"></span></div>${x.sub?`<small>${esc(x.sub)}</small>`:''}</div>`).join('')}</div>`;
 }
 function analyticsDonut(items,total,centerLabel='Total'){
   if(!items.length||!total)return '<div class="analytics-empty">Sem dados suficientes para composição.</div>';
-  const colors=['#087f5b','#2563eb','#f59e0b','#e34d59','#7c3aed','#0891b2','#db2777','#65a30d'];
+  const colors=['#23854F','#F0B429','#2B7BB9','#C2412D','#7A4FB5','#1F8F8A','#8BBF4A','#A86B3C'];
   let acc=0;
   const gradient=items.map((x,i)=>{const s=acc;acc+=Number(x.value||0)/total*100;return `${colors[i%colors.length]} ${s}% ${acc}%`}).join(', ');
   return `<div class="analytics-donut-wrap"><div class="analytics-donut" style="background:conic-gradient(${gradient})"><div class="analytics-donut-center"><strong>${money(total)}</strong><small>${esc(centerLabel)}</small></div></div><div class="analytics-donut-legend">${items.map((x,i)=>`<div class="${x.tip?'analytics-legend-tip':''}" ${x.tip?`data-tip="${esc(x.tip)}" title="${esc(x.tip)}"`:''}><span><i style="background:${colors[i%colors.length]}"></i>${esc(x.label)}</span><b>${analyticsPct(Number(x.value||0)/total*100)}</b></div>`).join('')}</div></div>`;
 }
 function analyticsPaymentDonut(items,total,centerLabel='Vendas'){
   if(!items.length||!total)return '<div class="analytics-empty">Sem dados suficientes para composição.</div>';
-  const colors=['#087f5b','#2563eb','#f59e0b','#e34d59','#7c3aed','#0891b2','#db2777','#65a30d'];
+  const colors=['#23854F','#F0B429','#2B7BB9','#C2412D','#7A4FB5','#1F8F8A','#8BBF4A','#A86B3C'];
   const r=46,circ=2*Math.PI*r;
   let offset=0;
   const circles=items.map((x,i)=>{
@@ -2334,7 +2531,11 @@ function analyticsGroupedBars(items){
 function analyticsDailyBars(items){
   if(!items.length)return '<div class="analytics-empty">Sem vendas no período.</div>';
   const max=Math.max(1,...items.map(x=>Number(x.value||0)));
-  return `<div class="analytics-daily-chart">${items.map(x=>`<div class="analytics-day-col"><div class="analytics-day-value">${money(x.value)}</div><div class="analytics-day-bar" style="height:${Math.max(4,x.value/max*100)}%" data-tip="${esc(x.label)} • ${money(x.value)}"></div><small>${esc(x.short)}</small></div>`).join('')}</div>`;
+  const avg=items.reduce((s,x)=>s+Number(x.value||0),0)/items.length;
+  const best=items.reduce((b,x)=>Number(x.value||0)>Number(b.value||0)?x:b,items[0]);
+  const above=items.filter(x=>Number(x.value||0)>=avg).length;
+  const summary=`<div class="an-day-summary"><span><i class="k-avg"></i>Média diária <b>${money(avg)}</b></span><span><i class="k-best"></i>Melhor dia <b>${esc(best.label)} · ${money(best.value)}</b></span><span><i class="k-low"></i>Abaixo da média <b>${items.length-above} de ${items.length} dias</b></span></div>`;
+  return `${summary}<div class="analytics-daily-chart">${items.map(x=>{const v=Number(x.value||0);const cls=x===best?'best':(v<avg?'low':'');return `<div class="analytics-day-col"><div class="analytics-day-value">${money(x.value)}</div><div class="analytics-day-bar ${cls}" style="height:${Math.max(4,v/max*100)}%" data-tip="${esc(x.label)} • ${money(x.value)}${v<avg?' • abaixo da média':''}"></div><small>${esc(x.short)}</small></div>`}).join('')}</div>`;
 }
 function exportAnalyticsCSV(rows,name='painel_geral.csv'){
   downloadCSV(name,['Data','Tipo','Descrição','Categoria','Cliente/Fornecedor','Pagamento/Status','Valor'],rows)
@@ -2424,13 +2625,34 @@ function renderIndicadores(){
 
   const expenses=data.expenses.filter(e=>analyticsInRange(e.date,state.start,state.end));
   const entries=data.entries.filter(e=>analyticsInRange(e.date,state.start,state.end)).filter(e=>{
-    if(state.supplier!=='Todos'&&e.supplier!==state.supplier)return false;
+    if(state.supplier!=='Todos'&&!sameName(e.supplier,state.supplier))return false;
     if(state.category!=='Todas'){
       const p=analyticsProduct(e.productId);
       if((p?.category||'Sem categoria')!==state.category)return false;
     }
     return true;
   });
+  // Período anterior (mesmo número de dias) com os mesmos filtros, para as setas ▲▼
+  const periodCalc=(start,end)=>{
+    const ps=data.sales.filter(s=>analyticsInRange(s.date,start,end)).filter(s=>{
+      const pay=s.paymentType||(/^Cartão/.test(s.payment||'')?'Cartão':s.payment);
+      if(state.payment!=='Todos'&&pay!==state.payment)return false;
+      if(state.category!=='Todas')return (s.lines||[]).some(line=>analyticsSaleCategory(line)===state.category);
+      return true;
+    });
+    const pl=ps.flatMap(s=>(s.lines||[]).filter(line=>state.category==='Todas'||analyticsSaleCategory(line)===state.category));
+    const revenue=pl.reduce((sum,l)=>sum+analyticsSaleRevenue(l),0),cost=pl.reduce((sum,l)=>sum+analyticsSaleCost(l),0);
+    const exp=data.expenses.filter(e=>analyticsInRange(e.date,start,end)).reduce((a,e)=>a+Number(e.value||0),0);
+    const ent=data.entries.filter(e=>analyticsInRange(e.date,start,end)).filter(e=>{
+      if(state.supplier!=='Todos'&&!sameName(e.supplier,state.supplier))return false;
+      if(state.category!=='Todas'&&((analyticsProduct(e.productId)?.category)||'Sem categoria')!==state.category)return false;
+      return true;
+    }).reduce((a,e)=>a+Number(e.qty||0)*Number(e.cost||0),0);
+    return {revenue,cost,profit:revenue-cost,count:ps.length,ticket:ps.length?revenue/ps.length:0,expenses:exp,net:revenue-cost-exp,entries:ent};
+  };
+  const prevRange=previousRange(state.start,state.end);
+  const prev=prevRange.start?periodCalc(prevRange.start,prevRange.end):null;
+  const dt=(cur,key,inverse=false)=>prev?deltaTag(cur,prev[key],'vs anterior',inverse):'';
   const debts=data.debts.filter(d=>analyticsInRange(d.createdAt||d.due,state.start,state.end));
   const payments=data.payments.filter(p=>analyticsInRange(p.date,state.start,state.end));
 
@@ -2517,7 +2739,7 @@ function renderIndicadores(){
   const stockCat={};
   data.products.forEach(p=>{
     if(state.category!=='Todas'&&p.category!==state.category)return;
-    if(state.supplier!=='Todos'&&p.supplier!==state.supplier)return;
+    if(state.supplier!=='Todos'&&!sameName(p.supplier,state.supplier))return;
     const c=p.category||'Sem categoria';
     const closed=Number(p.stock||0)*Number(p.cost||0);
     const open=productHasFraction(p)&&Number(p.packageSize||0)>0?(Number(p.fractionStock||0)/Number(p.packageSize||1))*Number(p.cost||0):0;
@@ -2525,9 +2747,7 @@ function renderIndicadores(){
   });
   const stockItems=Object.entries(stockCat).map(([label,value])=>({label,value})).sort((a,b)=>b.value-a.value).slice(0,7);
 
-  const supplierMap={};
-  entries.forEach(e=>supplierMap[e.supplier||'Sem fornecedor']=(supplierMap[e.supplier||'Sem fornecedor']||0)+Number(e.qty||0)*Number(e.cost||0));
-  const supplierItems=Object.entries(supplierMap).map(([label,value])=>({label,value})).sort((a,b)=>b.value-a.value).slice(0,6);
+  const supplierItems=groupByName(entries,e=>e.supplier,e=>Number(e.qty||0)*Number(e.cost||0)).sort((a,b)=>b.value-a.value).slice(0,6);
 
   const fiadoMap={Em_aberto:0,Parcial:0,Recebido:0};
   data.sales.filter(s=>analyticsInRange(s.date,state.start,state.end)&&s.paymentType==='Fiado').forEach(s=>{
@@ -2555,19 +2775,19 @@ function renderIndicadores(){
       <label><span>Categoria</span><select id="anCategory">${categories.map(x=>`<option ${x===state.category?'selected':''}>${esc(x)}</option>`).join('')}</select></label>
       <label><span>Pagamento</span><select id="anPayment">${paymentOptions.map(x=>`<option ${x===state.payment?'selected':''}>${esc(x)}</option>`).join('')}</select></label>
       <label><span>Fornecedor</span><select id="anSupplier">${suppliers.map(x=>`<option ${x===state.supplier?'selected':''}>${esc(x)}</option>`).join('')}</select></label>
-      <div class="analytics-filter-actions"><button class="btn outline" id="anClear">${ic('filter')}Limpar</button><button class="btn outline" id="salesPdfTop">${ic('report')}PDF de vendas</button><button class="btn primary" id="anExport">${ic('download')}Exportar geral</button></div>
+      ${prev?`<p class="an-compare-note">▲▼ comparam com ${dateBR(prevRange.start)} a ${dateBR(prevRange.end)}, os ${prevRange.days} dia(s) anteriores, com os mesmos filtros.</p>`:''}<div class="analytics-filter-actions"><button class="btn outline" id="anClear">${ic('filter')}Limpar</button><button class="btn outline" id="salesPdfTop">${ic('report')}PDF de vendas</button><button class="btn primary" id="anExport">${ic('download')}Exportar geral</button></div>
     </div>
   </div>
 
   <div class="analytics-kpi-grid">
-    <article class="card analytics-kpi"><div class="analytics-kpi-icon green">${ic('cart')}</div><div><small>Faturamento</small><strong>${money(salesRevenue)}</strong><span>${filteredSales.length} venda(s)</span></div></article>
-    <article class="card analytics-kpi"><div class="analytics-kpi-icon blue">${ic('credit')}</div><div><small>Ticket Médio</small><strong>${money(ticket)}</strong><span>Valor médio por venda</span></div></article>
-    <article class="card analytics-kpi"><div class="analytics-kpi-icon emerald">${ic('chart')}</div><div><small>Lucro Bruto Est.</small><strong>${money(grossProfit)}</strong><span>Custo vendido: ${money(salesCost)} • Margem: ${salesRevenue>0?analyticsPct(grossProfit/salesRevenue*100):'0,0%'}</span></div></article>
-    <article class="card analytics-kpi"><div class="analytics-kpi-icon rose">${ic('wallet')}</div><div><small>Despesas</small><strong>${money(totalExpenses)}</strong><span>${expenses.length} lançamento(s)</span></div></article>
-    <article class="card analytics-kpi"><div class="analytics-kpi-icon ${netResult>=0?'green':'rose'}">${ic('bank')}</div><div><small>Resultado Est.</small><strong>${money(netResult)}</strong><span>Lucro bruto menos despesas</span></div></article>
+    <article class="card analytics-kpi"><div class="analytics-kpi-icon green">${ic('cart')}</div><div><small>Faturamento</small><strong>${money(salesRevenue)}</strong>${dt(salesRevenue,'revenue')}<span>${filteredSales.length} venda(s)</span></div></article>
+    <article class="card analytics-kpi"><div class="analytics-kpi-icon blue">${ic('credit')}</div><div><small>Ticket Médio</small><strong>${money(ticket)}</strong>${dt(ticket,'ticket')}<span>Valor médio por venda</span></div></article>
+    <article class="card analytics-kpi"><div class="analytics-kpi-icon emerald">${ic('chart')}</div><div><small>Lucro Bruto Est.</small><strong>${money(grossProfit)}</strong>${dt(grossProfit,'profit')}<span>Custo vendido: ${money(salesCost)} • Margem: ${salesRevenue>0?analyticsPct(grossProfit/salesRevenue*100):'0,0%'}</span></div></article>
+    <article class="card analytics-kpi"><div class="analytics-kpi-icon rose">${ic('wallet')}</div><div><small>Despesas</small><strong>${money(totalExpenses)}</strong>${dt(totalExpenses,'expenses',true)}<span>${expenses.length} lançamento(s)</span></div></article>
+    <article class="card analytics-kpi"><div class="analytics-kpi-icon ${netResult>=0?'green':'rose'}">${ic('bank')}</div><div><small>Resultado Est.</small><strong>${money(netResult)}</strong>${dt(netResult,'net')}<span>Lucro bruto menos despesas</span></div></article>
     <article class="card analytics-kpi"><div class="analytics-kpi-icon amber">${ic('users')}</div><div><small>Fiados em Aberto</small><strong>${money(openDebt)}</strong><span>A receber atualmente</span></div></article>
     <article class="card analytics-kpi"><div class="analytics-kpi-icon purple">${ic('box')}</div><div><small>Valor do Estoque</small><strong>${money(stockValue)}</strong><span>${lowStock} item(ns) em baixo estoque</span></div></article>
-    <article class="card analytics-kpi"><div class="analytics-kpi-icon teal">${ic('tray')}</div><div><small>Entradas</small><strong>${money(entries.reduce((s,e)=>s+Number(e.qty||0)*Number(e.cost||0),0))}</strong><span>${entries.length} lançamento(s)</span></div></article>
+    <article class="card analytics-kpi"><div class="analytics-kpi-icon teal">${ic('tray')}</div><div><small>Entradas</small><strong>${money(entries.reduce((s,e)=>s+Number(e.qty||0)*Number(e.cost||0),0))}</strong>${dt(entries.reduce((s,e)=>s+Number(e.qty||0)*Number(e.cost||0),0),'entries','neutral')}<span>${entries.length} lançamento(s)</span></div></article>
   </div>
 
   <div class="analytics-fraction-grid">
@@ -2578,8 +2798,8 @@ function renderIndicadores(){
   </div>
 
   <div class="analytics-grid-3 analytics-fraction-section">
-    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Inteiro x Fracionado</h2><p>Comparação do faturamento por forma de saída.</p></div></div>${analyticsHorizontalBars([{label:'Embalagem inteira',value:packageRevenue},{label:'Fracionado',value:fractionalRevenue}],money)}</div>
-    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Fracionados Mais Vendidos</h2><p>Ranking por faturamento, sem misturar kg com metros.</p></div></div>${analyticsHorizontalBars(topFractionProducts,money)}</div>
+    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Inteiro x Fracionado</h2><p>Comparação do faturamento por forma de saída.</p></div></div>${analyticsHorizontalBars([{label:'Embalagem inteira',value:packageRevenue},{label:'Fracionado',value:fractionalRevenue}],money,[CHART_COLORS[0],CHART_COLORS[1]])}</div>
+    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Fracionados Mais Vendidos</h2><p>Ranking por faturamento, sem misturar kg com metros.</p></div></div>${analyticsHorizontalBars(topFractionProducts,money,'#1F8F8A')}</div>
     <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Saldos Abertos</h2><p>O que já foi aberto e ainda está disponível.</p></div></div><div class="analytics-summary-list fraction-open-list">${productsWithOpenStock.slice(0,6).map(p=>`<div><span>${ic('box')} ${esc(p.name)}</span><b>${qtyLabel(p.fractionStock,p.fractionUnit)}</b></div>`).join('')||'<div class="analytics-empty">Nenhum produto com saldo aberto.</div>'}</div></div>
   </div>
 
@@ -2606,13 +2826,13 @@ function renderIndicadores(){
   </div>
 
   <div class="analytics-grid-3">
-    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Produtos Mais Vendidos</h2><p>Ranking por faturamento, preservando a unidade vendida.</p></div></div>${analyticsHorizontalBars(topProducts,money)}</div>
-    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Principais Despesas</h2><p>Valor por categoria.</p></div></div>${analyticsHorizontalBars(topExpenses,money)}</div>
-    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Estoque por Categoria</h2><p>Valor de custo disponível por categoria.</p></div></div>${analyticsHorizontalBars(stockItems,money)}</div>
+    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Produtos Mais Vendidos</h2><p>Ranking por faturamento, preservando a unidade vendida.</p></div></div>${analyticsHorizontalBars(topProducts,money,'#23854F')}</div>
+    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Principais Despesas</h2><p>Valor por categoria.</p></div></div>${analyticsHorizontalBars(topExpenses,money,'#C2412D')}</div>
+    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Estoque por Categoria</h2><p>Valor de custo disponível por categoria.</p></div></div>${analyticsHorizontalBars(stockItems,money,CHART_COLORS)}</div>
   </div>
 
   <div class="analytics-grid-3">
-    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Entradas por Fornecedor</h2><p>Compras no período.</p></div></div>${analyticsHorizontalBars(supplierItems,money)}</div>
+    <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Entradas por Fornecedor</h2><p>Compras no período.</p></div></div>${analyticsHorizontalBars(supplierItems,money,'#2B7BB9')}</div>
     <div class="card analytics-mini-card"><div class="analytics-title"><div><h2>Situação dos Fiados</h2><p>Visão financeira das vendas fiadas.</p></div></div>${analyticsDonut(fiadoItems,fiadoItems.reduce((s,x)=>s+x.value,0),'Fiados')}</div>
     <div class="card analytics-mini-card">
       <div class="analytics-title"><div><h2>Resumo Operacional</h2><p>Visão rápida do cadastro e movimentação.</p></div></div>
@@ -2648,7 +2868,7 @@ function renderIndicadores(){
         <button class="btn primary" id="printAnalytics">${ic('report')}Imprimir painel</button>
       </div>
     </div>
-    <div class="analytics-table-wrap"><table class="table analytics-table"><thead><tr><th>Data</th><th>Tipo</th><th>Descrição</th><th>Categoria</th><th>Cliente / Fornecedor</th><th>Pagamento / Status</th><th>Valor</th></tr></thead><tbody>${combinedRows.slice(0,12).map(r=>`<tr><td>${esc(r[0])}</td><td><span class="analytics-type ${r[1].toLowerCase()}">${esc(r[1])}</span></td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${esc(r[5])}</td><td class="${Number(r[6])<0?'analytics-negative':''}"><strong>${money(Math.abs(Number(r[6]||0)))}</strong></td></tr>`).join('')||`<tr><td colspan="7"><div class="analytics-empty">Sem movimentações para o período.</div></td></tr>`}</tbody></table></div>
+    <div class="analytics-table-wrap"><table class="table analytics-table"><thead><tr><th>Data</th><th>Tipo</th><th>Descrição</th><th>Categoria</th><th>Cliente / Fornecedor</th><th>Pagamento / Status</th><th>Valor</th></tr></thead><tbody>${combinedRows.slice(0,12).map(r=>`<tr><td>${esc(dateBR(r[0]))}</td><td><span class="analytics-type ${r[1].toLowerCase()}">${esc(r[1])}</span></td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${esc(r[5])}</td><td class="${Number(r[6])<0?'analytics-negative':''}"><strong>${money(Math.abs(Number(r[6]||0)))}</strong></td></tr>`).join('')||`<tr><td colspan="7"><div class="analytics-empty">Sem movimentações para o período.</div></td></tr>`}</tbody></table></div>
   </div>`;
 
   const apply=()=>{renderIndicadores.state={start:$('#anStart').value,end:$('#anEnd').value,category:$('#anCategory').value,payment:$('#anPayment').value,supplier:$('#anSupplier').value};renderIndicadores()};
@@ -2865,5 +3085,47 @@ function renderConfiguracoes(){
     setTimeout(()=>location.reload(),350);
   };
 }
+async function refreshCloud(manual=false){
+  if(refreshBusy||cloudSaving||cloudTimer||document.hidden)return;
+  refreshBusy=true;
+  try{
+    if(hasPending()){
+      if(cloudConflict){
+        if(manual&&confirm('Há alterações locais e dados mais novos na nuvem. Exportar uma cópia local para conferência? Nenhum dado será apagado.')){
+          const backup={version:2,createdAt:new Date().toISOString(),app:'AgroGestão D Chácara',data,cachePendente:JSON.parse(localStorage.getItem(KEY)||'null')};
+          const url=URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}));
+          const a=document.createElement('a');a.href=url;a.download='dchacara_conflito_'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+          toast('Cópia exportada. Confira as diferenças antes de reconciliar.');
+        }
+        return;
+      }
+      if(!cloudReady||localStorage.getItem(OWNER_KEY)!==tabOwner){
+        const {error}=await sb.from('app_state').select('updated_at').eq('id','main').maybeSingle();
+        if(error)throw error;
+        // Reload reads the saved pending snapshot, not a stale in-memory copy.
+        if((!userInteracted&&!$('#modal')?.classList.contains('show'))||manual){if(!manual||confirm('Reabrir a página para recuperar a sincronização? Campos ainda não salvos serão descartados.'))location.reload();}
+        return;
+      }
+      await pushCloudState();return;
+    }
+    const {data:row,error}=await sb.from('app_state').select('updated_at').eq('id','main').maybeSingle();
+    if(error)throw error;
+    lastCloudCheck=new Date();
+    if(cloudSaving||hasPending())return;
+    if(!row||row.updated_at!==cloudVersion||!cloudReady){
+      cloudStatus='stale';updateCloudBadge();
+      if(!userInteracted&&!$('#modal')?.classList.contains('show'))location.reload();
+      else if(manual&&confirm('Há dados novos. Atualizar a página? Campos ainda não salvos serão descartados.'))location.reload();
+    }else{cloudStatus='online';updateCloudBadge();if(manual)toast('Dados atualizados no Supabase.');}
+  }catch(err){console.warn('Verificação da nuvem:',err);cloudStatus='offline';updateCloudBadge();if(manual)toast('Não foi possível consultar o Supabase.');}
+  finally{refreshBusy=false;}
+}
 shell();({dashboard:renderDashboard,vendas:renderVendas,estoque:renderEstoque,entradas:renderEntradas,despesas:renderDespesas,fiados:renderFiados,clientes:renderClientes,indicadores:renderIndicadores,relatorios:renderRelatorios,configuracoes:renderConfiguracoes}[page]||renderDashboard)();
+$('#cloudStatus').onclick=()=>refreshCloud(true);
+// Protect unfinished forms/carts from automatic reloads.
+for(const event of ['input','change','click'])$('#page').addEventListener(event,()=>{userInteracted=true;},true);
+window.addEventListener('focus',()=>refreshCloud());
+window.addEventListener('online',()=>refreshCloud());
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCloud();});
+setInterval(()=>refreshCloud(),20000);
 })();

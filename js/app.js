@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='1.25';
+const APP_VERSION='2.3.0';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
@@ -19,26 +19,36 @@ const PENDING_KEY='dchacara_pending_sync_v2';
 let cloudReady=false, cloudTimer=null, cloudSaving=false, cloudPending=false, cloudStatus='loading';
 let cloudVersion=localStorage.getItem(VERSION_KEY)||'';
 let cloudConflict=false, conflictToastShown=false;
+let localRevision=0, lastCloudCheck=null, refreshBusy=false, userInteracted=false;
+const OWNER_KEY='dchacara_pending_owner_v3';
+const tabOwner=Date.now()+'-'+Math.random();
 
 const updateCloudBadge=()=>{
   const el=document.querySelector('#cloudStatus');if(!el)return;
   el.className='cloud-status '+cloudStatus;
-  el.innerHTML=cloudStatus==='online'?'● Online':cloudStatus==='syncing'?'● Sincronizando':cloudStatus==='pending'?'● Pendente':cloudStatus==='conflict'?'● Conflito — atualize':'● Offline';
+  el.title=(lastCloudCheck?'Último contato: '+lastCloudCheck.toLocaleString('pt-BR')+'. ':'')+'Clique para sincronizar';
+  el.innerHTML=cloudStatus==='stale'?'● Atualização disponível':cloudStatus==='loading'?'● Conectando':cloudStatus==='online'?'● Online':cloudStatus==='syncing'?'● Sincronizando':cloudStatus==='pending'?'● Pendente':cloudStatus==='conflict'?'● Conflito — atualize':'● Offline';
 };
-const setPending=()=>{localStorage.setItem(PENDING_KEY,'1'); if(!cloudConflict){cloudStatus='pending';updateCloudBadge();}};
+const setPending=()=>{localRevision++;localStorage.setItem(OWNER_KEY,tabOwner);localStorage.setItem(PENDING_KEY,'1'); if(!cloudConflict){cloudStatus='pending';updateCloudBadge();}};
 const clearPending=version=>{
   localStorage.removeItem(PENDING_KEY);
+  localStorage.removeItem(OWNER_KEY);
   if(version){cloudVersion=version;localStorage.setItem(VERSION_KEY,version);}
 };
+const canonicalJSON=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
 const hasPending=()=>localStorage.getItem(PENDING_KEY)==='1';
 
 function saveLocalCache(markPending=true){
   try{
+    if(hasPending()&&localStorage.getItem(OWNER_KEY)&&localStorage.getItem(OWNER_KEY)!==tabOwner){
+      cloudConflict=true;cloudStatus='conflict';updateCloudBadge();
+      return false;
+    }
     const cache=structuredClone(data);
     // URLs do Storage são leves e permanecem no cache. Base64 é removido para não estourar o localStorage.
     (cache.products||[]).forEach(p=>{if(typeof p.photo==='string'&&p.photo.startsWith('data:'))p.photo=''});
     localStorage.setItem(KEY,JSON.stringify(cache));
-    if(markPending)setPending();
+    if(markPending){if(cloudVersion)localStorage.setItem(VERSION_KEY,cloudVersion);setPending();}
     return true;
   }catch(err){
     console.warn('Cache local não pôde ser atualizado:',err);
@@ -47,9 +57,12 @@ function saveLocalCache(markPending=true){
 }
 
 async function writeCloudState(force=false){
+  if(!force&&hasPending()&&localStorage.getItem(OWNER_KEY)&&localStorage.getItem(OWNER_KEY)!==tabOwner)return false;
+  const revision=localRevision;
   const payload=structuredClone(data);
   const stamp=new Date().toISOString();
   let query=sb.from('app_state').update({payload,updated_at:stamp}).eq('id','main');
+  if(!force&&!cloudVersion)throw new Error('Versão da nuvem desconhecida; sincronize antes de salvar.');
   if(!force&&cloudVersion)query=query.eq('updated_at',cloudVersion);
   const {data:row,error}=await query.select('updated_at').maybeSingle();
   if(error)throw error;
@@ -59,7 +72,7 @@ async function writeCloudState(force=false){
     updateCloudBadge();
     if(!conflictToastShown){
       conflictToastShown=true;
-      toast('Os dados foram alterados em outro computador. Suas mudanças locais foram preservadas, mas não sobrescreveram a nuvem. Atualize a página e confira os dados antes de tentar novamente.');
+      if(document.querySelector('#toast'))toast('Os dados foram alterados em outro computador. Suas mudanças locais foram preservadas, mas não sobrescreveram a nuvem. Atualize a página e confira os dados antes de tentar novamente.');
     }
     return false;
   }
@@ -67,7 +80,9 @@ async function writeCloudState(force=false){
   conflictToastShown=false;
   cloudReady=true;
   cloudStatus='online';
-  clearPending(row.updated_at||stamp);
+  lastCloudCheck=new Date();
+  if(revision===localRevision&&(!hasPending()||localStorage.getItem(OWNER_KEY)===tabOwner))clearPending(row.updated_at||stamp);
+  else {cloudVersion=row.updated_at||stamp;localStorage.setItem(VERSION_KEY,cloudVersion);cloudPending=true;cloudStatus='pending';}
   updateCloudBadge();
   return true;
 }
@@ -80,11 +95,12 @@ async function loadCloudState(){
   try{
     const {data:row,error}=await sb.from('app_state').select('payload,updated_at').eq('id','main').maybeSingle();
     if(error)throw error;
+    lastCloudCheck=new Date();
 
     if(!row){
       data=pendingBeforeLoad?localSnapshot:structuredClone(blank);
       const stamp=new Date().toISOString();
-      const {data:created,error:insertError}=await sb.from('app_state').upsert({id:'main',payload:data,updated_at:stamp}).select('updated_at').single();
+      const {data:created,error:insertError}=await sb.from('app_state').insert({id:'main',payload:data,updated_at:stamp}).select('updated_at').single();
       if(insertError)throw insertError;
       cloudVersion=created?.updated_at||stamp;
       clearPending(cloudVersion);
@@ -95,6 +111,9 @@ async function loadCloudState(){
 
     const remoteVersion=row.updated_at||'';
     if(pendingBeforeLoad){
+      if(canonicalJSON(row.payload)===canonicalJSON(localSnapshot)){
+        cloudVersion=remoteVersion;clearPending(remoteVersion);cloudReady=true;cloudConflict=false;cloudStatus='online';return;
+      }
       // Se a nuvem ainda está exatamente na versão que originou o cache local,
       // podemos concluir com segurança a sincronização que ficou pendente.
       if(baseVersion&&remoteVersion===baseVersion){
@@ -103,6 +122,7 @@ async function loadCloudState(){
         cloudReady=true;
         cloudStatus='syncing';
         updateCloudBadge();
+        localStorage.setItem(OWNER_KEY,tabOwner);
         const recovered=await writeCloudState(false);
         if(recovered)saveLocalCache(false);
         return;
@@ -120,6 +140,7 @@ async function loadCloudState(){
 
     if(row.payload&&typeof row.payload==='object')data={...structuredClone(blank),...row.payload};
     else data=structuredClone(blank);
+    cloudConflict=false;conflictToastShown=false;
     cloudVersion=remoteVersion;
     clearPending(remoteVersion);
     saveLocalCache(false);
@@ -150,8 +171,8 @@ async function pushCloudState(force=false){
     if(cloudPending&&!cloudConflict){cloudPending=false;pushCloudState();}
   }
 }
-function queueCloudSave(){clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>pushCloudState(false),180);}
-const save=()=>{saveLocalCache(true);queueCloudSave();};
+function queueCloudSave(){clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>{cloudTimer=null;pushCloudState(false);},180);}
+const save=()=>{if(saveLocalCache(true))queueCloudSave();else if(document.querySelector('#toast'))toast('Não foi possível guardar a alteração no cache. Confira a sincronização antes de sair.');};
 
 async function persistNow(force=false){
   clearTimeout(cloudTimer);
@@ -159,7 +180,7 @@ async function persistNow(force=false){
   while(cloudSaving)await new Promise(resolve=>setTimeout(resolve,40));
   if(cloudConflict&&!force)return false;
   cloudSaving=true;
-  saveLocalCache(true);
+  if(!saveLocalCache(true)){cloudSaving=false;return false;}
   cloudStatus='syncing';
   updateCloudBadge();
   try{
@@ -174,12 +195,15 @@ async function persistNow(force=false){
   }
 }
 
-await loadCloudState();await loadCloudState();
+await loadCloudState();
 if(!Array.isArray(data.expenseCategories)||!data.expenseCategories.length){data.expenseCategories=[...blank.expenseCategories]}
 data.expenseCategories=[...new Set([...(data.expenseCategories||[]), ...(data.expenses||[]).map(e=>e.category).filter(Boolean)])];
 const money=v=>Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const today=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`};
 const now=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`};
+const validMovementDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&v<=today();
+const movementTimestamp=(v,previous)=>v+' '+(String(previous||now()).slice(11,16)||'00:00');
+const dueFromDate=(v,days)=>{const d=new Date(v+'T12:00:00');d.setDate(d.getDate()+days);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 const uid=p=>`${p}-${Date.now()}-${Math.floor(Math.random()*999)}`;
 const esc=s=>String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 
@@ -277,7 +301,7 @@ const nav=[['dashboard','home','Início'],['vendas','cart','Vendas'],['estoque',
 const meta={dashboard:['Início','Acompanhe vendas, estoque, despesas e recebimentos em um só lugar.','TRADIÇÃO<br>PRODUTIVIDADE<br>RESULTADOS'],vendas:['Vendas','Agilize o atendimento com um PDV completo e integrado ao estoque.','DA TERRA<br>PARA GRANDES<br>RESULTADOS'],estoque:['Estoque','Controle seus produtos, evite perdas e mantenha a loja sempre abastecida.','PRODUTOS<br>PARA UM CAMPO<br>MAIS FORTE'],entradas:['Entradas','Registre compras e recebimento de mercadorias dos seus fornecedores.','QUALIDADE<br>NO CAMPO<br>COMEÇA COM<br>BONS INSUMOS'],despesas:['Despesas','Controle seus gastos e acompanhe a saúde financeira do negócio.','PLANEJAMENTO<br>DISCIPLINA<br>RESULTADOS'],fiados:['Fiados','Gerencie contas a receber, vencimentos e pagamentos dos clientes.','CONFIANÇA<br>QUE FAZ O CAMPO<br>CRESCER'],clientes:['Clientes','Cadastre e acompanhe seus clientes de forma simples e organizada.','RELACIONAMENTO<br>QUE GERA<br>RESULTADOS'],indicadores:['Indicadores e Relatórios','Acompanhe vendas, estoque, despesas, fiados e resultados em um único painel.','DADOS<br>VISÃO<br>DECISÃO'],relatorios:['Indicadores e Relatórios','Acompanhe vendas, estoque, despesas, fiados e resultados em um único painel.','DADOS<br>VISÃO<br>DECISÃO'],configuracoes:['Configurações','Personalize o sistema e ajuste o funcionamento da sua operação.','MAIS CONTROLE<br>MAIS SEGURANÇA<br>MAIS PERFORMANCE']};
 const clientName=id=>data.clients.find(c=>c.id===id)?.name||'Cliente';
 function notifications(){const n=[];const s=data.settings||{};if(s.alerts===false)return n;if(s.alertStock!==false)data.products.filter(p=>+p.stock<=+p.min).forEach(p=>n.push(`Estoque baixo: ${p.name}`));if(s.alertDebts!==false)data.debts.filter(d=>d.status!=='Pago'&&d.due&&new Date(d.due+'T23:59:59')<new Date()).forEach(d=>n.push(`Fiado vencido: ${clientName(d.clientId)} • ${money(d.balance)}`));return n}
-function shell(){const m=meta[page];const photo=profilePhoto();document.body.innerHTML=`<div class="app"><aside class="sidebar"><div class="side-brand"><div class="side-logo">D</div><div><strong>D Chácara</strong><small>EMPÓRIO</small></div></div><div class="side-sub">AgroGestão D Chácara</div><nav class="nav">${nav.map(([k,i,l])=>`<a href="${k}.html" class="${page===k?'active':''}"><i>${ic(i)}</i><span>${l}</span></a>`).join('')}</nav></aside><main class="main"><header class="topbar topbar-clean"><span id="cloudStatus" class="cloud-status loading">● Conectando</span><button class="bell" id="bell" aria-label="Notificações">${ic('bell')}<span class="count">${notifications().length}</span></button><div class="notification-menu" id="notif"><div class="notif-head"><h4>Notificações</h4><button class="icon-btn" data-close-notif>${ic('x')}</button></div>${notifications().length?notifications().map(x=>`<div class="notif">${esc(x)}</div>`).join(''):'<div class="notif empty">Nenhuma notificação no momento.</div>'}</div><div class="top-user photo-user"><label class="avatar avatar-photo" title="Clique para alterar sua foto"><input type="file" id="profilePhotoInput" accept="image/*" hidden>${photo?`<img src="${photo}" alt="Foto do usuário">`:'<span>LS</span>'}<em class="avatar-edit">+</em></label><div><strong>${esc(sessionStorage.getItem('dchacara_user_name')||'Luiz Silva')}</strong><small>${esc(sessionStorage.getItem('dchacara_user_role')||'Administrador')}</small></div><button class="logout" id="logout">Sair</button></div></header><div class="content ${page==='dashboard'?'dashboard-content':''}"><section class="hero ${page==='dashboard'?'hero-home':(page==='vendas'?'hero-sales':(page==='despesas'?'hero-expenses':''))}"><div class="hero-copy">${page==='dashboard'?`<div class="hero-home-copy"><h1>Bom dia, Luiz! <span class="sun-icon" aria-hidden="true"><i></i></span></h1><p class="hero-quote">“Trabalho no campo hoje, resultados maiores amanhã.”</p><div class="hero-underline"></div></div>`:`<div><h1>${m[0]}</h1><p>${m[1]}</p>${page==='vendas'?'<div class="hero-underline"></div>':''}</div>`}</div><div class="hero-side ${page==='dashboard'?'hero-home-side':(page==='vendas'?'hero-vendas-side':'')}">${page==='dashboard'?`<div class="hero-tag">TRADIÇÃO<br>PRODUTIVIDADE<br>RESULTADOS</div>`:page==='vendas'?`<div class="hero-tag">${m[2]}</div>`:`<div class="hero-tag">${m[2]}</div>`}</div></section><section class="page" id="page"></section></div></main></div><div class="toast" id="toast"></div><div class="modal" id="modal"><div class="modal-card"><button class="modal-close" id="modalClose" aria-label="Fechar">${ic('x')}</button><div id="modalCard"></div></div></div>`;
+function shell(){const m=meta[page];const photo=profilePhoto();document.body.innerHTML=`<div class="app"><aside class="sidebar"><div class="side-brand"><div class="side-logo">D</div><div><strong>D Chácara</strong><small>EMPÓRIO</small></div></div><div class="side-sub">AgroGestão D Chácara</div><nav class="nav">${nav.map(([k,i,l])=>`<a href="${k}.html" class="${page===k?'active':''}"><i>${ic(i)}</i><span>${l}</span></a>`).join('')}</nav></aside><main class="main"><header class="topbar topbar-clean"><button type="button" id="cloudStatus" class="cloud-status loading" aria-label="Sincronizar com Supabase">● Conectando</button><button class="bell" id="bell" aria-label="Notificações">${ic('bell')}<span class="count">${notifications().length}</span></button><div class="notification-menu" id="notif"><div class="notif-head"><h4>Notificações</h4><button class="icon-btn" data-close-notif>${ic('x')}</button></div>${notifications().length?notifications().map(x=>`<div class="notif">${esc(x)}</div>`).join(''):'<div class="notif empty">Nenhuma notificação no momento.</div>'}</div><div class="top-user photo-user"><label class="avatar avatar-photo" title="Clique para alterar sua foto"><input type="file" id="profilePhotoInput" accept="image/*" hidden>${photo?`<img src="${photo}" alt="Foto do usuário">`:'<span>LS</span>'}<em class="avatar-edit">+</em></label><div><strong>${esc(sessionStorage.getItem('dchacara_user_name')||'Luiz Silva')}</strong><small>${esc(sessionStorage.getItem('dchacara_user_role')||'Administrador')}</small></div><button class="logout" id="logout">Sair</button></div></header><div class="content ${page==='dashboard'?'dashboard-content':''}"><section class="hero ${page==='dashboard'?'hero-home':(page==='vendas'?'hero-sales':(page==='despesas'?'hero-expenses':''))}"><div class="hero-copy">${page==='dashboard'?`<div class="hero-home-copy"><h1>Bom dia, Luiz! <span class="sun-icon" aria-hidden="true"><i></i></span></h1><p class="hero-quote">“Trabalho no campo hoje, resultados maiores amanhã.”</p><div class="hero-underline"></div></div>`:`<div><h1>${m[0]}</h1><p>${m[1]}</p>${page==='vendas'?'<div class="hero-underline"></div>':''}</div>`}</div><div class="hero-side ${page==='dashboard'?'hero-home-side':(page==='vendas'?'hero-vendas-side':'')}">${page==='dashboard'?`<div class="hero-tag">TRADIÇÃO<br>PRODUTIVIDADE<br>RESULTADOS</div>`:page==='vendas'?`<div class="hero-tag">${m[2]}</div>`:`<div class="hero-tag">${m[2]}</div>`}</div></section><section class="page" id="page"></section></div></main></div><div class="toast" id="toast"></div><div class="modal" id="modal"><div class="modal-card"><button class="modal-close" id="modalClose" aria-label="Fechar">${ic('x')}</button><div id="modalCard"></div></div></div>`;
 $('#logout').onclick=async()=>{await sb.auth.signOut();sessionStorage.clear();location.href='index.html'};
 updateCloudBadge();
 $('#bell').onclick=()=>$('#notif').classList.toggle('show');
@@ -901,7 +925,7 @@ function editSaleModal(saleId){
   const currentCard=sale.cardType||(/Débito/i.test(sale.payment||'')?'Débito':'Crédito');
   const existingDebt=saleDebt(sale.id);
   const existingPaid=existingDebt?debtPaidTotal(existingDebt.id):0;
-  modal(`<h3>Editar venda</h3><p class="modal-subtitle">Ajuste cliente, pagamento e quantidades. O estoque será recalculado automaticamente.${existingPaid>0?` <strong>Esta venda já possui ${money(existingPaid)} recebido(s); o financeiro será reconciliado com o novo total.</strong>`:''}</p><div class="form-grid"><label>Cliente<select id="editSaleClient"><option value="">Venda sem cliente</option>${data.clients.map(c=>`<option value="${c.id}" ${c.id===sale.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Forma de pagamento<select id="editSalePayment">${['PIX','Cartão','Dinheiro','Boleto','Fiado'].map(x=>`<option ${x===currentType?'selected':''}>${x}</option>`).join('')}</select></label><label id="editSaleCardBox">Tipo do cartão<select id="editSaleCard"><option ${currentCard==='Crédito'?'selected':''}>Crédito</option><option ${currentCard==='Débito'?'selected':''}>Débito</option></select></label><label id="editSaleDueBox">Vencimento<input id="editSaleDue" type="date" value="${saleDebt(sale.id)?.due||new Date(Date.now()+30*86400000).toISOString().slice(0,10)}"></label><label class="full">Observações<input id="editSaleObs" value="${esc(sale.obs||'')}"></label></div><div class="table-wrap"><table class="table"><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor unit.</th><th>Desconto</th></tr></thead><tbody>${lineRows}</tbody></table></div><div class="stock-modal-actions"><button class="btn outline" id="cancelEditSale">Cancelar</button><button class="btn primary" id="saveEditSale">Salvar alterações</button></div>`);
+  modal(`<h3>Editar venda</h3><p class="modal-subtitle">Ajuste cliente, pagamento e quantidades. O estoque será recalculado automaticamente.${existingPaid>0?` <strong>Esta venda já possui ${money(existingPaid)} recebido(s); o financeiro será reconciliado com o novo total.</strong>`:''}</p><div class="form-grid"><label>Data da venda<input id="editSaleDate" type="date" max="${today()}" value="${esc(String(sale.date||today()).slice(0,10))}" required></label><label>Cliente<select id="editSaleClient"><option value="">Venda sem cliente</option>${data.clients.map(c=>`<option value="${c.id}" ${c.id===sale.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Forma de pagamento<select id="editSalePayment">${['PIX','Cartão','Dinheiro','Boleto','Fiado'].map(x=>`<option ${x===currentType?'selected':''}>${x}</option>`).join('')}</select></label><label id="editSaleCardBox">Tipo do cartão<select id="editSaleCard"><option ${currentCard==='Crédito'?'selected':''}>Crédito</option><option ${currentCard==='Débito'?'selected':''}>Débito</option></select></label><label id="editSaleDueBox">Vencimento<input id="editSaleDue" type="date" value="${saleDebt(sale.id)?.due||new Date(Date.now()+30*86400000).toISOString().slice(0,10)}"></label><label class="full">Observações<input id="editSaleObs" value="${esc(sale.obs||'')}"></label></div><div class="table-wrap"><table class="table"><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor unit.</th><th>Desconto</th></tr></thead><tbody>${lineRows}</tbody></table></div><div class="stock-modal-actions"><button class="btn outline" id="cancelEditSale">Cancelar</button><button class="btn primary" id="saveEditSale">Salvar alterações</button></div>`);
   const toggleExtras=()=>{
     const pay=$('#editSalePayment').value;
     $('#editSaleCardBox').hidden=pay!=='Cartão';
@@ -911,7 +935,12 @@ function editSaleModal(saleId){
   toggleExtras();
   $('#cancelEditSale').onclick=closeModal;
   $('#saveEditSale').onclick=()=>{
+    const editDate=$('#editSaleDate').value;
+    if(!validMovementDate(editDate))return toast('Informe uma data válida, até hoje.');
     const paymentType=$('#editSalePayment').value;
+    if(paymentType==='Fiado'&&(!$('#editSaleDue').value||$('#editSaleDue').value<editDate))return toast('Vencimento deve ser igual ou posterior à venda.');
+    const linkedDebt=saleDebt(sale.id);
+    if(linkedDebt&&data.payments.some(p=>p.debtId===linkedDebt.id&&String(p.date).slice(0,10)<editDate))return toast('A venda não pode ficar depois de um pagamento já registrado.');
     const clientId=$('#editSaleClient').value;
     if(paymentType==='Fiado'&&!clientId)return toast('Venda fiada precisa de cliente cadastrado.');
     const newLines=(sale.lines||[]).map((line,i)=>({
@@ -920,14 +949,17 @@ function editSaleModal(saleId){
       price:Math.max(0,Number($(`[data-edit-sale-price="${i}"]`).value||0)),
       discount:Math.max(0,Number($(`[data-edit-sale-discount="${i}"]`).value||0))
     }));
-    restoreSaleStock(sale);
-    const applied=applySaleStock(newLines);
+    const stockChanged=newLines.some((l,i)=>Number(l.qty)!==Number(originalLines[i]?.qty));
+    if(stockChanged)restoreSaleStock(sale);
+    const applied=stockChanged?applySaleStock(newLines):{ok:true};
     if(!applied.ok){
       applySaleStock(originalLines);
       return toast(`Estoque insuficiente para ${applied.name}. Disponível: ${applied.available}.`);
     }
     const newTotal=newLines.reduce((s,l)=>s+(l.qty*l.price)-Number(l.discount||0),0);
     const cardType=$('#editSaleCard').value;
+    sale.registeredAt=sale.registeredAt||sale.date;
+    sale.date=movementTimestamp(editDate,sale.date);
     sale.lines=newLines;
     sale.items=newLines.reduce((s,l)=>s+Number(l.qty||0),0);
     sale.total=newTotal;
@@ -940,7 +972,7 @@ function editSaleModal(saleId){
     let debt=saleDebt(sale.id);
     if(paymentType==='Fiado'){
       if(!debt){
-        debt={id:uid('FIA'),clientId,saleId:sale.id,description:`Venda fiada • ${newLines.map(x=>`${x.qty}x ${x.name}`).join(', ')}`,value:newTotal,balance:newTotal,due:$('#editSaleDue').value,status:'Em aberto',createdAt:now()};
+        debt={id:uid('FIA'),clientId,saleId:sale.id,description:`Venda fiada • ${newLines.map(x=>`${x.qty}x ${x.name}`).join(', ')}`,value:newTotal,balance:newTotal,due:$('#editSaleDue').value,status:'Em aberto',createdAt:sale.date,registeredAt:now()};
         data.debts.push(debt);
       }else{
         // Mantém os pagamentos existentes, mas nunca permite que o total pago
@@ -951,6 +983,8 @@ function editSaleModal(saleId){
         debt.description=`Venda fiada • ${newLines.map(x=>`${x.qty}x ${x.name}`).join(', ')}`;
         debt.value=newTotal;
         debt.due=$('#editSaleDue').value;
+        debt.registeredAt=debt.registeredAt||debt.createdAt;
+        debt.createdAt=sale.date;
       }
       const paidNow=debtPaidTotal(debt.id);
       debt.balance=Math.max(0,newTotal-paidNow);
@@ -1261,12 +1295,12 @@ function renderVendas(){
     if(mode==='fraction'&&desired>Number(initialChoice.available||0)+1e-9){requestOpenPackagesForSale(p.id,desired,commit);return}
     commit();
   };
-  const recentRows=data.sales.slice().reverse().slice(0,6).map((s,i)=>`<tr><td>${esc(String(s.id).slice(-4))}</td><td>${esc(s.client||'Sem cliente')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(salePaymentLabel(s))}</td><td><div class="sale-row-actions"><button class="icon-btn" data-print-sale="${s.id}" title="Imprimir comprovante">${ic('report')}</button><button class="icon-btn" data-edit-sale="${s.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-delete-sale="${s.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('');
+  const recentRows=data.sales.slice().reverse().slice(0,6).map((s,i)=>`<tr><td>${esc(dateBR(String(s.date||'').slice(0,10)))}</td><td>${esc(s.client||'Sem cliente')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(salePaymentLabel(s))}</td><td><div class="sale-row-actions"><button class="icon-btn" data-print-sale="${s.id}" title="Imprimir comprovante">${ic('report')}</button><button class="icon-btn" data-edit-sale="${s.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-delete-sale="${s.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('');
   $('#page').innerHTML=`<div class="pdv-layout"><section class="pdv-main">
   <div class="pdv-welcome-strip"><div class="pdv-welcome-icon">${ic('cart')}</div><div><span>PAINEL DE ATENDIMENTO</span><h2>Caixa & Vendas</h2><p>Atendimento rápido, controle de estoque e pagamento em um só lugar.</p></div><div class="pdv-welcome-status"><span class="pdv-status-dot"></span> Pronto para vender</div></div>
   <div class="card pdv-toolbar-card">
     <div class="pdv-toolbar-title"><div class="pdv-icon-title">${ic('cart')}</div><div><h2>01 · Nova venda</h2><p>Selecione os produtos, confira os valores e finalize o atendimento.</p></div></div>
-    <div class="pdv-product-line">
+    <div class="pdv-movement-date"><label for="saleDate">Data da venda</label><input id="saleDate" type="date" value="${today()}" max="${today()}" required><small>Selecione a data em que a venda aconteceu.</small></div><div class="pdv-product-line">
       <label class="pdv-product-field"><span>Produto</span><div class="pdv-search pdv-search-custom"><i>${ic('report')}</i><input id="productSearch" autocomplete="off" placeholder="Buscar por nome ou código do produto..."></div><div id="productSuggestions" class="product-suggestions" hidden></div></label>
       <div class="pdv-quick-qty"><span>Quantidade / forma de venda</span><div class="pdv-qty-control"><input id="quickQty" aria-label="Quantidade" type="number" min="0.001" step="0.001" value="1"><select id="quickSaleUnit" aria-label="Forma de venda" class="pdv-unit-select"><option value="package">un</option></select></div><div id="quickUnitInfo" class="pdv-unit-info"></div><div id="quickFractionShortcuts" class="pdv-fraction-shortcuts" hidden><button type="button" data-fraction-qty="0.25">250 g</button><button type="button" data-fraction-qty="0.5">500 g</button><button type="button" data-fraction-qty="1">1 kg</button><button type="button" data-fraction-qty="2">2 kg</button></div></div>
       <button id="addProductBtn" class="pdv-launch-product">${ic('plus')}Lançar produto</button>
@@ -1286,7 +1320,7 @@ function renderVendas(){
     </div>
     <div class="pdv-payment-options">
       <label id="cardTypeBox" class="pdv-card-type" hidden><span>Tipo do cartão</span><select id="cardType"><option>Crédito</option><option>Débito</option></select></label>
-      <div id="fiadoBox" class="pdv-fiado-box" hidden><div>${ic('users')}<div><strong>Venda fiada</strong><small>É obrigatório selecionar um cliente cadastrado.</small></div></div><label><span>Vencimento</span><input id="fiadoDue" type="date" value="${new Date(Date.now()+Math.max(1,Number(saleSettings.defaultFiadoDays||30))*86400000).toISOString().slice(0,10)}"></label></div>
+      <div id="fiadoBox" class="pdv-fiado-box" hidden><div>${ic('users')}<div><strong>Venda fiada</strong><small>É obrigatório selecionar um cliente cadastrado.</small></div></div><label><span>Vencimento</span><input id="fiadoDue" type="date" value="${dueFromDate(today(),Math.max(1,Number(saleSettings.defaultFiadoDays||30)))}"></label></div>
     </div>
     <div class="pdv-received-row" id="receivedRow"><label><span>Valor recebido</span><input id="received" type="number" min="0" step="0.01" value="0"></label><div class="pdv-change"><span>Troco</span><strong id="pdvChange">R$ 0,00</strong></div></div>
   </div>
@@ -1294,7 +1328,7 @@ function renderVendas(){
   <aside class="pdv-side">
     <div class="card pdv-summary"><div class="pdv-side-title">${ic('chart')} <h2>Resumo da venda</h2></div><div class="pdv-summary-row"><span id="summaryItemCount">Subtotal (0 itens)</span><b id="pdvSubtotal">R$ 0,00</b></div><div class="pdv-summary-row red"><span>Descontos</span><b id="pdvDiscount">- R$ 0,00</b></div><div class="pdv-summary-total"><span>Total final</span><strong id="pdvTotal">R$ 0,00</strong></div><button id="finishSale" class="pdv-finish">${ic('check')} Finalizar venda <b>›</b></button><button id="saveBudget" class="pdv-side-action">${ic('report')} Salvar orçamento</button><button id="printReceipt" class="pdv-side-action">${ic('report')} Imprimir comprovante</button></div>
     <div class="card pdv-today"><div class="pdv-side-title small">${ic('chart')} <h2>Vendas de hoje</h2></div><div class="pdv-today-grid"><div><strong id="todayRevenue">${money(salesToday().reduce((s,x)=>s+Number(x.total||0),0))}</strong><small>Faturamento</small></div><div><strong id="todayCount">${salesToday().length}</strong><small>Vendas realizadas</small></div></div></div>
-    <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Últimas vendas</h2></div><div class="pdv-recent-wrap"><table><thead><tr><th>#</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody>${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
+    <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Últimas vendas</h2></div><div class="pdv-recent-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody>${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
   </aside></div>`;
   $('#addProductBtn').onclick=addProduct;
   const syncQuickUnit=()=>{
@@ -1348,13 +1382,15 @@ function renderVendas(){
   $('#clearCart').onclick=()=>{if(cart.length&&confirm('Limpar todos os itens do carrinho?')){cart=[];draw()}};
   $('#saveBudget').onclick=()=>downloadBudgetPdf(cart,selectedClient,$('#saleObs').value.trim());
   $('#printReceipt').onclick=()=>{const preferred=sessionStorage.getItem('dchacara_last_sale_id');const sale=(preferred&&data.sales.find(s=>s.id===preferred))||data.sales[data.sales.length-1];if(!sale)return toast('Finalize uma venda antes de imprimir o comprovante.');printSaleReceipt(sale);};
+  $('#saleDate').onchange=()=>{if(validMovementDate($('#saleDate').value))$('#fiadoDue').value=dueFromDate($('#saleDate').value,Math.max(1,Number(saleSettings.defaultFiadoDays||30)));};
   $('#finishSale').onclick=async()=>{
     const finishBtn=$('#finishSale');
     if(finishBtn?.disabled)return;
+    if(!validMovementDate($('#saleDate').value))return toast('Informe uma data de venda válida, até hoje.');
     if(!cart.length)return toast('Adicione pelo menos um produto.');
     if(!paymentDefs.length||!payment)return toast('Ative uma forma de pagamento em Configurações antes de finalizar a venda.');
     if(payment==='Fiado'&&!selectedClient)return toast('Para vender fiado, selecione um cliente cadastrado.');
-    if(payment==='Fiado'&&!$('#fiadoDue').value)return toast('Informe o vencimento do fiado.');
+    if(payment==='Fiado'&&(!$('#fiadoDue').value||$('#fiadoDue').value<$('#saleDate').value))return toast('Informe o vencimento do fiado.');
 
     const snapshot=structuredClone(data);
     const oldHtml=finishBtn?.innerHTML||'';
@@ -1365,24 +1401,29 @@ function renderVendas(){
       const stockApplied=applySaleStock(stockLines);
       if(!stockApplied.ok){
         data=snapshot;
-        saveLocalCache();
+        saveLocalCache(false);
         toast(`Venda não concluída: estoque insuficiente para ${stockApplied.name}. Disponível: ${qtyLabel(stockApplied.available,stockApplied.unit)}.`);
         return;
       }
 
       const payLabel=payment==='Cartão'?`Cartão - ${cardType}`:payment;
-      const sale={id:uid('VEN'),date:now(),client:selectedClient?clientName(selectedClient):'',clientId:selectedClient,items:cart.reduce((s,x)=>s+x.qty,0),total:grandTotal(),payment:payLabel,paymentType:payment,cardType:payment==='Cartão'?cardType:'',obs:$('#saleObs').value,seller:$('#seller').value,financialStatus:payment==='Fiado'?'Em aberto':'Recebida',receivedAmount:payment==='Fiado'?0:grandTotal(),lines:cart.map(x=>{const p=data.products.find(prod=>prod.id===x.id)||x;const packageCost=Number(p.cost||0);const packageSize=Number(p.packageSize||0);const isFraction=(x.stockMode||'package')==='fraction';const unitCost=isFraction&&packageSize>0?packageCost/packageSize:packageCost;return {productId:x.id,name:x.name,qty:x.qty,unit:x.unit||productUnit(x),stockMode:x.stockMode||'package',price:x.price,discount:x.discount||0,photo:x.photo||'',unitCostSnapshot:unitCost,packageCostSnapshot:packageCost,packageSizeSnapshot:packageSize};})};
+      const sale={id:uid('VEN'),date:movementTimestamp($('#saleDate').value),registeredAt:now(),client:selectedClient?clientName(selectedClient):'',clientId:selectedClient,items:cart.reduce((s,x)=>s+x.qty,0),total:grandTotal(),payment:payLabel,paymentType:payment,cardType:payment==='Cartão'?cardType:'',obs:$('#saleObs').value,seller:$('#seller').value,financialStatus:payment==='Fiado'?'Em aberto':'Recebida',receivedAmount:payment==='Fiado'?0:grandTotal(),lines:cart.map(x=>{const p=data.products.find(prod=>prod.id===x.id)||x;const packageCost=Number(p.cost||0);const packageSize=Number(p.packageSize||0);const isFraction=(x.stockMode||'package')==='fraction';const unitCost=isFraction&&packageSize>0?packageCost/packageSize:packageCost;return {productId:x.id,name:x.name,qty:x.qty,unit:x.unit||productUnit(x),stockMode:x.stockMode||'package',price:x.price,discount:x.discount||0,photo:x.photo||'',unitCostSnapshot:unitCost,packageCostSnapshot:packageCost,packageSizeSnapshot:packageSize};})};
       data.sales.push(sale);
       if(payment==='Fiado'){
         const itemDesc=cart.map(x=>`${qtyLabel(x.qty,x.unit||productUnit(x))} de ${x.name}`).join(', ');
-        data.debts.push({id:uid('FIA'),clientId:selectedClient,saleId:sale.id,description:`Venda fiada • ${itemDesc}`,value:sale.total,balance:sale.total,due:$('#fiadoDue').value,status:'Em aberto',createdAt:now()});
+        data.debts.push({id:uid('FIA'),clientId:selectedClient,saleId:sale.id,description:`Venda fiada • ${itemDesc}`,value:sale.total,balance:sale.total,due:$('#fiadoDue').value,status:'Em aberto',createdAt:sale.date,registeredAt:now()});
       }
 
       const ok=await persistNow();
       if(!ok){
-        data=snapshot;
-        saveLocalCache();
-        toast('Venda não concluída: não foi possível salvar no Supabase. Verifique a conexão e tente novamente.');
+        if(!cloudConflict&&hasPending()&&localStorage.getItem(OWNER_KEY)===tabOwner){
+          toast('Venda registrada localmente, sincronização pendente. Não lance novamente.');
+          renderVendas();
+        }else{
+          data=snapshot;
+          if(localStorage.getItem(OWNER_KEY)===tabOwner)saveLocalCache(false);
+          toast('Venda não confirmada: confira o indicador de sincronização antes de tentar novamente.');
+        }
         return;
       }
 
@@ -1782,9 +1823,10 @@ function expenseForm(e=null){
   modal(`<h3>${e?'Editar':'Nova'} despesa</h3><div class="form-grid"><label>Data<input id="xDate" type="date" value="${e?.date||today()}"></label><label>Tipo<select id="xType"><option ${e?.type==='Fixa'?'selected':''}>Fixa</option><option ${e?.type!=='Fixa'?'selected':''}>Variável</option></select></label><label>Categoria<select id="xCat">${categories.map(x=>`<option ${x===e?.category?'selected':''}>${x}</option>`).join('')}</select></label><label>Status<select id="xStatus"><option ${e?.status==='Paga'?'selected':''}>Paga</option><option ${e?.status==='Pendente'?'selected':''}>Pendente</option><option ${e?.status==='Vencida'?'selected':''}>Vencida</option></select></label><label class="full">Descrição<input id="xDesc" value="${esc(e?.description||'')}" placeholder="Ex.: Conta de energia elétrica - Maio/2025"></label><label>Fornecedor<input id="xSup" value="${esc(e?.supplier||'')}" placeholder="Fornecedor ou favorecido"></label><label>Pagamento<select id="xPay">${['PIX','Transferência','Cartão de Débito','Cartão de Crédito','Dinheiro','Boleto','Prazo'].map(x=>`<option ${x===e?.payment?'selected':''}>${x}</option>`).join('')}</select></label><label class="full">Valor<input id="xValue" type="number" step="0.01" value="${e?.value??0}"></label></div><div class="stock-modal-actions"><button class="btn outline" id="cancelExpense">Cancelar</button><button class="btn primary" id="saveExpense">Salvar despesa</button></div>`);
   $('#cancelExpense').onclick=closeModal;
   $('#saveExpense').onclick=()=>{
+    if(!$('#xDate').value)return toast('Informe a data da despesa.');
     const v=+$('#xValue').value||0;
     if(v<=0)return toast('Informe o valor.');
-    const obj=e||{id:uid('DES')};
+    const obj=e||{id:uid('DES'),registeredAt:now()};
     Object.assign(obj,{date:$('#xDate').value,type:$('#xType').value,category:$('#xCat').value,description:$('#xDesc').value.trim(),supplier:canonicalSupplier($('#xSup').value),payment:$('#xPay').value,value:v,status:$('#xStatus').value});
     if(!e)data.expenses.push(obj);
     if(obj.category&&!data.expenseCategories.includes(obj.category))data.expenseCategories.push(obj.category);
@@ -2141,12 +2183,17 @@ function clientForm(c=null){
 function debtForm(d=null,clientId=''){
   if(!data.clients.length)return toast('Cadastre um cliente primeiro.');
   const saleLinked=!!d?.saleId;
-  modal(`<h3>${d?'Editar':'Novo'} fiado</h3><p class="modal-subtitle">${saleLinked?'Fiado vinculado a uma venda: altere somente descrição e vencimento.':'Escolha o cliente, informe o valor e defina o vencimento.'}</p><div class="form-grid"><label class="full">Cliente<select id="dClient" ${saleLinked?'disabled':''}>${data.clients.slice().sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(c=>`<option value="${c.id}" ${(c.id===(d?.clientId||clientId))?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label class="full">Descrição<input id="dDesc" value="${esc(d?.description||'')}" placeholder="Ex.: Compra de ração, sementes, medicamento..."></label><label>Valor<input id="dValue" type="number" step="0.01" min="0.01" value="${d?.value??0}" ${saleLinked?'disabled':''}></label><label>Vencimento<input id="dDue" type="date" value="${d?.due||today()}"></label></div><div class="stock-modal-actions"><button class="btn outline" id="cancelDebt">Cancelar</button><button class="btn primary" id="saveDebt">Salvar fiado</button></div>`);
+  modal(`<h3>${d?'Editar':'Novo'} fiado</h3><p class="modal-subtitle">${saleLinked?'Fiado vinculado a uma venda: altere somente descrição e vencimento.':'Escolha o cliente, informe o valor e defina o vencimento.'}</p><div class="form-grid"><label class="full">Cliente<select id="dClient" ${saleLinked?'disabled':''}>${data.clients.slice().sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(c=>`<option value="${c.id}" ${(c.id===(d?.clientId||clientId))?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label class="full">Descrição<input id="dDesc" value="${esc(d?.description||'')}" placeholder="Ex.: Compra de ração, sementes, medicamento..."></label><label>Valor<input id="dValue" type="number" step="0.01" min="0.01" value="${d?.value??0}" ${saleLinked?'disabled':''}></label><label>Data do fiado<input id="dDate" type="date" max="${today()}" value="${esc(String(d?.createdAt||today()).slice(0,10))}" ${saleLinked?'disabled':''}></label><label>Vencimento<input id="dDue" type="date" value="${d?.due||today()}"></label></div><div class="stock-modal-actions"><button class="btn outline" id="cancelDebt">Cancelar</button><button class="btn primary" id="saveDebt">Salvar fiado</button></div>`);
   $('#cancelDebt').onclick=closeModal;
   $('#saveDebt').onclick=()=>{
+    const debtDate=$('#dDate').value;
+    if(!saleLinked&&!validMovementDate(debtDate))return toast('Informe uma data válida, até hoje.');
+    if(!$('#dDue').value||$('#dDue').value<debtDate)return toast('Confira o vencimento do fiado.');
+    if(!saleLinked&&d&&data.payments.some(p=>p.debtId===d.id&&String(p.date).slice(0,10)<debtDate))return toast('A data não pode ficar depois de um pagamento.');
     const v=saleLinked?Number(d.value||0):(+$('#dValue').value||0);
     if(v<=0)return toast('Informe o valor do fiado.');
     const obj=d||{id:uid('FIA'),balance:v,status:'Em aberto',createdAt:now()};
+    if(!saleLinked){obj.registeredAt=obj.registeredAt||obj.createdAt;obj.createdAt=movementTimestamp(debtDate,obj.createdAt);}
     const oldValue=Number(d?.value||v), oldBalance=Number(d?.balance||v);
     Object.assign(obj,{clientId:saleLinked?d.clientId:$('#dClient').value,description:$('#dDesc').value.trim()||'Venda fiada',value:v,due:$('#dDue').value});
     if(d){
@@ -2164,11 +2211,12 @@ function paymentForm(d){
   modal(`<h3>Registrar pagamento</h3><p class="modal-subtitle">Baixe total ou parcialmente o saldo do fiado.</p><div class="mini-grid"><div class="mini"><small>Cliente</small><strong>${esc(client?.name||'Cliente')}</strong></div><div class="mini"><small>Saldo atual</small><strong>${money(d.balance)}</strong></div></div><div class="form-grid"><label>Valor recebido<input id="payValue" type="number" step="0.01" min="0.01" max="${d.balance}" value="${d.balance}"></label><label>Forma de pagamento<select id="payMethod"><option>PIX</option><option>Dinheiro</option><option>Cartão - Crédito</option><option>Cartão - Débito</option><option>Transferência</option></select></label><label>Data<input id="payDate" type="date" value="${today()}"></label><label class="full">Observação<input id="payObs" placeholder="Opcional"></label></div><div class="stock-modal-actions"><button class="btn outline" id="cancelPay">Cancelar</button><button class="btn primary" id="savePay">Registrar pagamento</button></div>`);
   $('#cancelPay').onclick=closeModal;
   $('#savePay').onclick=()=>{
+    if(!validMovementDate($('#payDate').value)||$('#payDate').value<String(d.createdAt||'').slice(0,10))return toast('Informe uma data entre a compra e hoje.');
     const v=+$('#payValue').value||0;
     if(v<=0||v>Number(d.balance||0))return toast('Informe um valor válido.');
     d.balance=Math.max(0,Number(d.balance||0)-v);
     d.status=d.balance===0?'Pago':'Em aberto';
-    data.payments.push({id:uid('PAG'),debtId:d.id,saleId:d.saleId||'',date:$('#payDate').value,value:v,method:$('#payMethod').value,obs:$('#payObs').value.trim()});
+    data.payments.push({id:uid('PAG'),registeredAt:now(),debtId:d.id,saleId:d.saleId||'',date:$('#payDate').value,value:v,method:$('#payMethod').value,obs:$('#payObs').value.trim()});
     syncSaleFromDebt(d);
     save();closeModal();renderFiados();
   }
@@ -3037,5 +3085,47 @@ function renderConfiguracoes(){
     setTimeout(()=>location.reload(),350);
   };
 }
+async function refreshCloud(manual=false){
+  if(refreshBusy||cloudSaving||cloudTimer||document.hidden)return;
+  refreshBusy=true;
+  try{
+    if(hasPending()){
+      if(cloudConflict){
+        if(manual&&confirm('Há alterações locais e dados mais novos na nuvem. Exportar uma cópia local para conferência? Nenhum dado será apagado.')){
+          const backup={version:2,createdAt:new Date().toISOString(),app:'AgroGestão D Chácara',data,cachePendente:JSON.parse(localStorage.getItem(KEY)||'null')};
+          const url=URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}));
+          const a=document.createElement('a');a.href=url;a.download='dchacara_conflito_'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+          toast('Cópia exportada. Confira as diferenças antes de reconciliar.');
+        }
+        return;
+      }
+      if(!cloudReady||localStorage.getItem(OWNER_KEY)!==tabOwner){
+        const {error}=await sb.from('app_state').select('updated_at').eq('id','main').maybeSingle();
+        if(error)throw error;
+        // Reload reads the saved pending snapshot, not a stale in-memory copy.
+        if((!userInteracted&&!$('#modal')?.classList.contains('show'))||manual){if(!manual||confirm('Reabrir a página para recuperar a sincronização? Campos ainda não salvos serão descartados.'))location.reload();}
+        return;
+      }
+      await pushCloudState();return;
+    }
+    const {data:row,error}=await sb.from('app_state').select('updated_at').eq('id','main').maybeSingle();
+    if(error)throw error;
+    lastCloudCheck=new Date();
+    if(cloudSaving||hasPending())return;
+    if(!row||row.updated_at!==cloudVersion||!cloudReady){
+      cloudStatus='stale';updateCloudBadge();
+      if(!userInteracted&&!$('#modal')?.classList.contains('show'))location.reload();
+      else if(manual&&confirm('Há dados novos. Atualizar a página? Campos ainda não salvos serão descartados.'))location.reload();
+    }else{cloudStatus='online';updateCloudBadge();if(manual)toast('Dados atualizados no Supabase.');}
+  }catch(err){console.warn('Verificação da nuvem:',err);cloudStatus='offline';updateCloudBadge();if(manual)toast('Não foi possível consultar o Supabase.');}
+  finally{refreshBusy=false;}
+}
 shell();({dashboard:renderDashboard,vendas:renderVendas,estoque:renderEstoque,entradas:renderEntradas,despesas:renderDespesas,fiados:renderFiados,clientes:renderClientes,indicadores:renderIndicadores,relatorios:renderRelatorios,configuracoes:renderConfiguracoes}[page]||renderDashboard)();
+$('#cloudStatus').onclick=()=>refreshCloud(true);
+// Protect unfinished forms/carts from automatic reloads.
+for(const event of ['input','change','click'])$('#page').addEventListener(event,()=>{userInteracted=true;},true);
+window.addEventListener('focus',()=>refreshCloud());
+window.addEventListener('online',()=>refreshCloud());
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCloud();});
+setInterval(()=>refreshCloud(),20000);
 })();
