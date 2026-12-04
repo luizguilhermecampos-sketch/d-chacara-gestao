@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='2.6.0';
+const APP_VERSION='2.7.0';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
@@ -849,14 +849,7 @@ function restoreSaleStock(sale){
   (sale?.lines||[]).forEach(restoreSaleLineStock);
 }
 function applySaleStock(lines){
-  for(const line of (lines||[])){
-    const p=data.products.find(x=>x.id===line.productId); if(!p)continue;
-    const bucket=lineUsesFraction(line,p)?'fractionStock':'stock';
-    const available=Number(p[bucket]||0);
-    if(Number(line.qty||0)>available+1e-9)return {ok:false,name:p.name,available,unit:line.unit||productUnit(p)};
-  }
-  for(const line of (lines||[]))deductSaleLineStock(line);
-  return {ok:true};
+ const used=new Map();for(const l of lines||[]){const p=data.products.find(x=>x.id===l.productId);if(!p)continue;const bucket=lineUsesFraction(l,p)?'fractionStock':'stock';const key=p.id+'|'+bucket;const q=(used.get(key)||0)+Number(l.qty||0);used.set(key,q);if(q>Number(p[bucket]||0)+1e-9)return {ok:false,name:p.name,available:p[bucket],unit:l.unit};}for(const l of lines||[])deductSaleLineStock(l);return {ok:true};
 }
 function saleDebt(saleId){return data.debts.find(d=>d.saleId===saleId)}
 function saleHasPayments(saleId){
@@ -886,6 +879,7 @@ function deleteSaleRecord(saleId){
   if(!sale)return;
   const d=saleDebt(saleId);
   const paid=d?debtPaidTotal(d.id):0;
+  if(paid>0)return toast('Venda com pagamentos registrados: exclusão bloqueada para proteger o financeiro.');
   const extra=paid>0?`\n\nEssa venda possui ${money(paid)} em pagamento(s) registrado(s). Esses pagamentos e o fiado vinculado também serão excluídos.`:'';
   if(!confirm(`Excluir esta venda? O estoque dos produtos será devolvido.${extra}\n\nEsta ação não pode ser desfeita.`))return;
   restoreSaleStock(sale);
@@ -902,12 +896,17 @@ function editSaleModal(saleId){
   const sale=data.sales.find(s=>s.id===saleId);
   if(!sale)return;
   const originalLines=(sale.lines||[]).map(x=>({...x}));
-  const lineRows=(sale.lines||[]).map((line,i)=>`<tr><td>${esc(line.name||'-')}</td><td><div class="edit-sale-qty"><input class="mini-input" data-edit-sale-qty="${i}" type="number" min="${isFractionalUnit(line.unit)?'0.001':'1'}" step="${isFractionalUnit(line.unit)?'0.001':'1'}" value="${Number(line.qty||1)}"><span>${esc(line.unit||'un')}</span></div></td><td><input class="mini-input" data-edit-sale-price="${i}" type="number" min="0" step="0.01" value="${Number(line.price||0)}"></td><td><input class="mini-input" data-edit-sale-discount="${i}" type="number" min="0" step="0.01" value="${Number(line.discount||0)}"></td></tr>`).join('');
+  if(saleHasPayments(saleId))return toast("Venda com pagamentos registrados: edição bloqueada para proteger o financeiro.");
+  const draft=originalLines.map(l=>({...l}));
+  const lineRows=draft.map((line,i)=>`<tr><td>${esc(line.name||'-')}</td><td><div class="edit-sale-qty"><input class="mini-input" data-edit-sale-qty="${i}" type="number" min="${isFractionalUnit(line.unit)?'0.001':'1'}" step="${isFractionalUnit(line.unit)?'0.001':'1'}" value="${Number(line.qty||1)}"><span>${esc(line.unit||'un')}</span></div></td><td><input class="mini-input" data-edit-sale-price="${i}" type="number" min="0" step="0.01" value="${Number(line.price||0)}"></td><td><input class="mini-input" data-edit-sale-discount="${i}" type="number" min="0" step="0.01" value="${Number(line.discount||0)}"></td></tr>`).join('');
   const currentType=sale.paymentType||(String(sale.payment||'').startsWith('Cartão')?'Cartão':sale.payment||'PIX');
   const currentCard=sale.cardType||(/Débito/i.test(sale.payment||'')?'Débito':'Crédito');
   const existingDebt=saleDebt(sale.id);
   const existingPaid=existingDebt?debtPaidTotal(existingDebt.id):0;
-  modal(`<h3>Editar venda</h3><p class="modal-subtitle">Ajuste cliente, pagamento e quantidades. O estoque será recalculado automaticamente.${existingPaid>0?` <strong>Esta venda já possui ${money(existingPaid)} recebido(s); o financeiro será reconciliado com o novo total.</strong>`:''}</p><div class="form-grid"><label>Data da venda<input id="editSaleDate" type="date" max="${today()}" value="${esc(String(sale.date||today()).slice(0,10))}" required></label><label>Cliente<select id="editSaleClient"><option value="">Venda sem cliente</option>${data.clients.map(c=>`<option value="${c.id}" ${c.id===sale.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Forma de pagamento<select id="editSalePayment">${['PIX','Cartão','Dinheiro','Boleto','Fiado'].map(x=>`<option ${x===currentType?'selected':''}>${x}</option>`).join('')}</select></label><label id="editSaleCardBox">Tipo do cartão<select id="editSaleCard"><option ${currentCard==='Crédito'?'selected':''}>Crédito</option><option ${currentCard==='Débito'?'selected':''}>Débito</option></select></label><label id="editSaleDueBox">Vencimento<input id="editSaleDue" type="date" value="${saleDebt(sale.id)?.due||new Date(Date.now()+30*86400000).toISOString().slice(0,10)}"></label><label class="full">Observações<input id="editSaleObs" value="${esc(sale.obs||'')}"></label></div><div class="table-wrap"><table class="table"><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor unit.</th><th>Desconto</th></tr></thead><tbody>${lineRows}</tbody></table></div><div class="stock-modal-actions"><button class="btn outline" id="cancelEditSale">Cancelar</button><button class="btn primary" id="saveEditSale">Salvar alterações</button></div>`);
+  modal(`<h3>Editar venda</h3><p class="modal-subtitle">Ajuste cliente, pagamento e quantidades. O estoque será recalculado automaticamente.${existingPaid>0?` <strong>Esta venda já possui ${money(existingPaid)} recebido(s); o financeiro será reconciliado com o novo total.</strong>`:''}</p><div class="form-grid"><label>Data da venda<input id="editSaleDate" type="date" max="${today()}" value="${esc(String(sale.date||today()).slice(0,10))}" required></label><label>Cliente<select id="editSaleClient"><option value="">Venda sem cliente</option>${data.clients.map(c=>`<option value="${c.id}" ${c.id===sale.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Forma de pagamento<select id="editSalePayment">${['PIX','Cartão','Dinheiro','Boleto','Fiado'].map(x=>`<option ${x===currentType?'selected':''}>${x}</option>`).join('')}</select></label><label id="editSaleCardBox">Tipo do cartão<select id="editSaleCard"><option ${currentCard==='Crédito'?'selected':''}>Crédito</option><option ${currentCard==='Débito'?'selected':''}>Débito</option></select></label><label id="editSaleDueBox">Vencimento<input id="editSaleDue" type="date" value="${saleDebt(sale.id)?.due||new Date(Date.now()+30*86400000).toISOString().slice(0,10)}"></label><label class="full">Observações<input id="editSaleObs" value="${esc(sale.obs||'')}"></label></div><div class="table-wrap"><table class="table"><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor unit.</th><th>Desconto</th></tr></thead><tbody id="dcEditRows">${lineRows}</tbody></table></div><div class="form-grid"><label>Adicionar produto<select id="dcSaleAdd"><option value="">Selecione</option>${data.products.flatMap(p=>productSaleUnits(p).map(u=>`<option value="${esc(p.id)}|${u.mode}">${esc(p.name)} (${esc(u.unit)})</option>`)).join('')}</select></label><button class="btn outline" id="dcSaleAddBtn">Adicionar item</button></div><div class="stock-modal-actions"><button class="btn outline" id="cancelEditSale">Cancelar</button><button class="btn primary" id="saveEditSale">Salvar alterações</button></div>`);
+  const addRemove=(row,i)=>{const td=document.createElement('td');const b=document.createElement('button');b.type='button';b.className='btn outline';b.textContent='Remover';b.onclick=()=>{draft[i]=null;row.remove();};td.append(b);row.append(td);};
+  [...$('#dcEditRows').rows].forEach(addRemove);
+  $('#dcSaleAddBtn').onclick=()=>{const [id,mode]=$('#dcSaleAdd').value.split('|');const p=data.products.find(x=>x.id===id),u=p&&productSaleUnits(p).find(x=>x.mode===mode);if(!u)return toast('Selecione um produto.');const i=draft.length,cost=Number(p.cost||0),size=Number(p.packageSize||0);draft.push({productId:p.id,name:p.name,unit:u.unit,stockMode:u.mode,qty:1,price:u.price,discount:0,photo:p.photo||'',unitCostSnapshot:mode==='fraction'&&size>0?cost/size:cost,packageCostSnapshot:cost,packageSizeSnapshot:size});const row=$('#dcEditRows').insertRow();row.innerHTML=`<td>${esc(p.name)} (${esc(u.unit)})</td><td><input class="mini-input" type="number" step="0.001" data-edit-sale-qty="${i}" value="1"></td><td><input class="mini-input" type="number" step="0.01" data-edit-sale-price="${i}" value="${u.price}"></td><td><input class="mini-input" type="number" step="0.01" data-edit-sale-discount="${i}" value="0"></td>`;addRemove(row,i);};
   const toggleExtras=()=>{
     const pay=$('#editSalePayment').value;
     $('#editSaleCardBox').hidden=pay!=='Cartão';
@@ -925,13 +924,10 @@ function editSaleModal(saleId){
     if(linkedDebt&&data.payments.some(p=>p.debtId===linkedDebt.id&&String(p.date).slice(0,10)<editDate))return toast('A venda não pode ficar depois de um pagamento já registrado.');
     const clientId=$('#editSaleClient').value;
     if(paymentType==='Fiado'&&!clientId)return toast('Venda fiada precisa de cliente cadastrado.');
-    const newLines=(sale.lines||[]).map((line,i)=>({
-      ...line,
-      qty:(()=>{const u=line.unit||productUnit(data.products.find(p=>p.id===line.productId));const min=isFractionalUnit(u)?0.001:1;return Number(Math.max(min,Number($(`[data-edit-sale-qty="${i}"]`).value||min)).toFixed(3))})(),
-      price:Math.max(0,Number($(`[data-edit-sale-price="${i}"]`).value||0)),
-      discount:Math.max(0,Number($(`[data-edit-sale-discount="${i}"]`).value||0))
-    }));
-    const stockChanged=newLines.some((l,i)=>Number(l.qty)!==Number(originalLines[i]?.qty));
+    const newLines=draft.map((line,i)=>line?({...line,qty:Number($(`[data-edit-sale-qty="${i}"]`).value),price:Number($(`[data-edit-sale-price="${i}"]`).value),discount:Number($(`[data-edit-sale-discount="${i}"]`).value)}):null).filter(Boolean);
+    if(!newLines.length)return toast('Mantenha pelo menos um produto ou exclua a venda.');
+    if(newLines.some(l=>!Number.isFinite(l.qty)||l.qty<=0||(!isFractionalUnit(l.unit)&&!Number.isInteger(l.qty))||!Number.isFinite(l.price)||l.price<0||!Number.isFinite(l.discount)||l.discount<0||l.discount>l.qty*l.price))return toast('Confira quantidades, preços e descontos.');
+    const stockChanged=newLines.length!==originalLines.length||newLines.some((l,i)=>l.productId!==originalLines[i]?.productId||l.stockMode!==originalLines[i]?.stockMode||Number(l.qty)!==Number(originalLines[i]?.qty));
     if(stockChanged)restoreSaleStock(sale);
     const applied=stockChanged?applySaleStock(newLines):{ok:true};
     if(!applied.ok){
@@ -986,7 +982,7 @@ function editSaleModal(saleId){
     save();
     closeModal();
     toast('Venda atualizada com sucesso.');
-    renderVendas();
+    if(page==='fiados')renderFiados();else renderVendas();
   };
 }
 
@@ -1278,7 +1274,7 @@ function renderVendas(){
     if(mode==='fraction'&&desired>Number(initialChoice.available||0)+1e-9){requestOpenPackagesForSale(p.id,desired,commit);return}
     commit();
   };
-  const recentRows=data.sales.slice().reverse().slice(0,6).map((s,i)=>`<tr><td>${esc(dateBR(String(s.date||'').slice(0,10)))}</td><td>${esc(s.client||'Sem cliente')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(salePaymentLabel(s))}</td><td><div class="sale-row-actions"><button class="icon-btn" data-print-sale="${s.id}" title="Imprimir comprovante">${ic('report')}</button><button class="icon-btn" data-edit-sale="${s.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-delete-sale="${s.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('');
+  const recentRows=[].map((s,i)=>`<tr><td>${esc(dateBR(String(s.date||'').slice(0,10)))}</td><td>${esc(s.client||'Sem cliente')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(salePaymentLabel(s))}</td><td><div class="sale-row-actions"><button class="icon-btn" data-print-sale="${s.id}" title="Imprimir comprovante">${ic('report')}</button><button class="icon-btn" data-edit-sale="${s.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-delete-sale="${s.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('');
   $('#page').innerHTML=`<div class="pdv-layout"><section class="pdv-main">
   <div class="pdv-welcome-strip"><div class="pdv-welcome-icon">${ic('cart')}</div><div><span>PAINEL DE ATENDIMENTO</span><h2>Caixa & Vendas</h2><p>Atendimento rápido, controle de estoque e pagamento em um só lugar.</p></div><div class="pdv-welcome-status">F2 Buscar · F4 Finalizar · Esc Fechar busca</div></div>
   <div class="card pdv-toolbar-card">
@@ -1311,10 +1307,14 @@ function renderVendas(){
     <div class="pdv-cash-shortcuts" id="cashShortcuts"><button type="button" data-cash="exact">Valor exato</button>${[20,50,100].map(n=>`<button type="button" data-cash="${n}">R$ ${n}</button>`).join('')}</div>
   </div>
 <button id="finishSale" class="pdv-finish">${ic('check')} Finalizar venda <kbd>F4</kbd></button><button id="saveBudget" class="pdv-side-action">${ic('report')} Salvar orçamento</button><button id="printReceipt" class="pdv-side-action">${ic('report')} Imprimir comprovante</button></div>
-  </aside></div><details class="pdv-history"><summary>Histórico de vendas e movimento de hoje</summary><div class="pdv-secondary">
+  </aside></div><details class="pdv-history" open><summary>Histórico e movimentações</summary><div class="pdv-secondary">
     <div class="card pdv-today"><div class="pdv-side-title small">${ic('chart')} <h2>Vendas de hoje</h2></div><div class="pdv-today-grid"><div><strong id="todayRevenue">${money(salesToday().reduce((s,x)=>s+Number(x.total||0),0))}</strong><small>Faturamento</small></div><div><strong id="todayCount">${salesToday().length}</strong><small>Vendas realizadas</small></div></div></div>
-    <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Últimas vendas</h2></div><div class="pdv-recent-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody>${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
+    <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Histórico de vendas</h2></div><div class="form-grid"><label>De<input type="date" id="histStart" value="${today()}"></label><label>Até<input type="date" id="histEnd" value="${today()}"></label><button class="btn outline" id="histNew">Adicionar venda na data</button></div><p id="histSummary"></p><div class="pdv-recent-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody id="histRows">${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
   </div></details>`;
+  const history=renderVendas.history||(renderVendas.history={start:today(),end:today()});
+  $('#histStart').value=history.start;$('#histEnd').value=history.end;
+  const drawHistory=()=>{history.start=$('#histStart').value;history.end=$('#histEnd').value;const rows=data.sales.filter(x=>{const d=String(x.date||'').slice(0,10);return (!history.start||d>=history.start)&&(!history.end||d<=history.end)}).sort((a,b)=>String(b.date).localeCompare(String(a.date)));$('#histSummary').textContent=`${rows.length} venda(s) · ${money(rows.reduce((a,x)=>a+Number(x.total||0),0))}`;$('#histRows').innerHTML=rows.map(x=>`<tr><td>${esc(dateBR(String(x.date).slice(0,10)))}</td><td>${esc(x.client||'Sem cliente')}<small style="display:block">${esc((x.lines||[]).map(l=>`${l.qty} ${l.unit||''} ${l.name}`).join(', '))}</small></td><td>${x.items||0}</td><td>${money(x.total)}</td><td>${esc(x.payment)}</td><td><button class="btn outline" data-history-edit="${esc(x.id)}">Editar</button> <button class="btn outline" data-history-delete="${esc(x.id)}">Excluir</button> <button class="btn outline" data-history-print="${esc(x.id)}">Comprovante</button></td></tr>`).join('')||'<tr><td colspan="6">Nenhuma venda no período.</td></tr>';$$('[data-history-edit]').forEach(b=>b.onclick=()=>{if(cart.length&&!confirm('Descartar carrinho em andamento?'))return;editSaleModal(b.dataset.historyEdit)});$$('[data-history-delete]').forEach(b=>b.onclick=()=>{if(cart.length)return toast('Finalize ou limpe o carrinho antes de excluir.');deleteSaleRecord(b.dataset.historyDelete)});$$('[data-history-print]').forEach(b=>b.onclick=()=>printSaleReceipt(data.sales.find(x=>x.id===b.dataset.historyPrint)));};
+  $('#histStart').onchange=drawHistory;$('#histEnd').onchange=drawHistory;$('#histNew').onclick=()=>{if(validMovementDate(history.start)){$('#saleDate').value=history.start;$('#saleDate').dispatchEvent(new Event('change'));$('#productSearch').scrollIntoView({behavior:'smooth'});$('#productSearch').focus()}else toast('Selecione uma data válida.');};drawHistory();
   $('#addProductBtn').onclick=addProduct;
   const syncQuickUnit=()=>{
     const p=findProduct($('#productSearch').value),sel=$('#quickSaleUnit'),info=$('#quickUnitInfo'),shortcuts=$('#quickFractionShortcuts');
@@ -2367,6 +2367,18 @@ function renderFiadosLegacy(){
 }
 
 // Visão consolidada: uma linha por ID de cliente, sem modificar os registros financeiros.
+function dcLineTotal(l){return Math.round((Number(l.qty)*Number(l.price)-Number(l.discount||0))*100)/100;}
+function dcRecalcDebt(s,d){s.total=Math.round(s.lines.reduce((a,l)=>a+dcLineTotal(l),0)*100)/100;s.items=s.lines.reduce((a,l)=>a+Number(l.qty),0);d.value=s.total;d.balance=s.total;d.description='Venda fiada • '+s.lines.map(l=>`${l.qty}x ${l.name}`).join(', ');d.status=s.total>0?'Em aberto':'Pago';s.receivedAmount=0;s.financialStatus=s.total>0?'Em aberto':'Recebida';}
+function dcRemoveEmpty(s,d){if(!s.lines.length){data.sales=data.sales.filter(x=>x.id!==s.id);data.debts=data.debts.filter(x=>x.id!==d.id);}else dcRecalcDebt(s,d);}
+function dcDebtItem(debtId,index,action){const d=data.debts.find(x=>x.id===debtId),s=data.sales.find(x=>x.id===d?.saleId),l=s?.lines?.[index];if(!l)return;if(debtPayments(d.id).length||Number(d.balance)!==Number(d.value)||d.status==='Pago')return toast('Este fiado possui pagamentos ou está quitado. Ajuste o financeiro antes de alterar itens.');
+ const finish=()=>{save();closeModal();renderFiados();};
+ if(action==='delete'){if(!confirm('Excluir apenas este produto e devolver a quantidade ao estoque?'))return;restoreSaleLineStock(l);s.lines.splice(index,1);dcRemoveEmpty(s,d);return finish();}
+ if(action==='transfer'){modal(`<h3>Transferir produto</h3><p>${esc(l.name)} · ${money(dcLineTotal(l))}</p><label>Cliente de destino<select id="dcTarget"><option value="">Selecione</option>${data.clients.filter(c=>c.id!==d.clientId).map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label><button class="btn primary" id="dcApply">Transferir</button>`);$('#dcApply').onclick=()=>{const id=$('#dcTarget').value;if(!data.clients.some(c=>c.id===id)||id===d.clientId)return toast('Selecione outro cliente.');if(!confirm('Transferir este produto sem movimentar estoque?'))return;const ns={...s,id:uid('VEN'),clientId:id,client:clientName(id),lines:[{...l}]};const nd={...d,id:uid('FIA'),saleId:ns.id,clientId:id};dcRecalcDebt(ns,nd);data.sales.push(ns);data.debts.push(nd);s.lines.splice(index,1);dcRemoveEmpty(s,d);finish();};return;}
+ const options=data.products.flatMap(p=>productSaleUnits(p).map(u=>({p,u})));let selected=options.findIndex(x=>x.p.id===l.productId&&x.u.mode===(lineUsesFraction(l,x.p)?'fraction':'package'));
+ modal(`<h3>Editar produto do fiado</h3><div class="form-grid"><label>Produto / unidade<select id="dcProduct"><option value="-1">${esc(l.name)} (original)</option>${options.map((x,i)=>`<option value="${i}" ${i===selected?'selected':''}>${esc(x.p.name)} · ${esc(x.u.unit)} · ${esc(x.u.mode==='fraction'?'Fracionado':'Embalagem')}</option>`).join('')}</select></label><label>Quantidade<input id="dcQty" type="number" min="0.001" step="0.001" value="${l.qty}"></label><label>Preço unitário<input id="dcPrice" type="number" min="0" step="0.01" value="${l.price}"></label><label>Desconto total<input id="dcDiscount" type="number" min="0" step="0.01" value="${l.discount||0}"></label></div><button class="btn primary" id="dcApply">Salvar produto</button>`);
+ $('#dcProduct').onchange=()=>{const x=options[Number($('#dcProduct').value)];if(x)$('#dcPrice').value=x.u.price;};$('#dcApply').onclick=()=>{const x=options[Number($('#dcProduct').value)],q=Number($('#dcQty').value),price=Number($('#dcPrice').value),discount=Number($('#dcDiscount').value);const unit=x?.u.unit||l.unit;if(!(q>0)||(!isFractionalUnit(unit)&&!Number.isInteger(q))||!Number.isFinite(price)||price<0||!Number.isFinite(discount)||discount<0||discount>q*price)return toast('Confira quantidade, preço e desconto.');let nl={...l,qty:q,price,discount};if(x&&(x.p.id!==l.productId||x.u.mode!==(lineUsesFraction(l,x.p)?'fraction':'package'))){const cost=Number(x.p.cost||0),size=Number(x.p.packageSize||0);nl={...nl,productId:x.p.id,name:x.p.name,unit:x.u.unit,stockMode:x.u.mode,photo:x.p.photo||'',packageCostSnapshot:cost,packageSizeSnapshot:size,unitCostSnapshot:x.u.mode==='fraction'&&size>0?cost/size:cost};}const changed=nl.productId!==l.productId||nl.stockMode!==l.stockMode||nl.qty!==l.qty;if(changed){if(!data.products.some(p=>p.id===nl.productId))return toast('Produto não está no estoque.');restoreSaleLineStock(l);const applied=applySaleStock([nl]);if(!applied.ok){deductSaleLineStock(l);return toast('Estoque insuficiente.');}}s.lines[index]=nl;dcRecalcDebt(s,d);finish();};
+}
+function dcDebtPdf(client,debts){const open=debts.filter(d=>Number(d.balance)>0);if(!open.length)return toast('Sem fiados em aberto.');modal(`<h3>Demonstrativo de fiado</h3><label>Validade do documento<input id="dcValid" type="date" min="${today()}" value="${dueFromDate(today(),7)}"></label><button class="btn primary" id="dcPdfGo">Baixar PDF</button>`);$('#dcPdfGo').onclick=()=>{const valid=$('#dcValid').value;if(!valid||valid<today())return toast('Informe uma validade válida.');const rows=[];for(const d of open){const s=data.sales.find(x=>x.id===d.saleId);const date=dateBR(String(s?.date||d.createdAt||'').slice(0,10));for(const l of s?.lines||[])rows.push([date,l.name,`${l.qty} ${l.unit||''}`,money(l.price),money(dcLineTotal(l)),dateBR(d.due||'')]);if(!s?.lines?.length)rows.push([date,d.description||'Fiado manual','—','—',money(d.value),dateBR(d.due||'')]);}const pages=[];for(let i=0;i<rows.length;i+=23){let c='0.04 0.28 0.17 rg 0 780 595 62 re f\n';const text=(x,y,v,size=10,bold=false,color='0 0 0')=>`BT /${bold?'F2':'F1'} ${size} Tf ${color} rg ${x} ${y} Td (${pdfEsc(String(v))}) Tj ET\n`;c+=text(34,813,data.settings.store||'D Chácara Empório',19,true,'1 1 1');c+=text(34,792,'DEMONSTRATIVO DE FIADO',11,true,'1 1 1');c+=text(34,755,`Cliente: ${client.name}  |  ${client.phone||''}`,12,true);c+=text(34,735,`Emissão: ${dateBR(today())}   Validade: ${dateBR(valid)}`);c+=text(34,715,`${data.settings.city||''} - ${data.settings.state||''}  |  ${data.settings.phone||''}`);const xs=[34,100,292,350,424,500];['Compra','Produto','Qtd.','Unitário','Total','Vencimento'].forEach((v,j)=>c+=text(xs[j],686,v,9,true));rows.slice(i,i+23).forEach((r,k)=>{const y=663-k*22;r.forEach((v,j)=>c+=text(xs[j],y,j===1?pdfTruncate(String(v),32):v,8));c+=`0.88 G 34 ${y-7} m 561 ${y-7} l S\n`;});if(i+23>=rows.length){const total=open.reduce((a,d)=>a+Number(d.value),0),bal=open.reduce((a,d)=>a+Number(d.balance),0);c+=text(34,115,`Compras em aberto: ${money(total)}   Pagamentos: ${money(total-bal)}`,11);c+=text(34,93,`SALDO PENDENTE: ${money(bal)}`,15,true);c+=text(34,70,'Validade do documento não altera o vencimento da dívida.',9);}c+=text(34,35,`Página ${pages.length+1} de ${Math.ceil(rows.length/23)}`,9);pages.push(c);}const url=URL.createObjectURL(makeSimplePdf(pages));const a=document.createElement('a');a.href=url;a.download='fiado-'+client.name.replace(/[^\w-]+/g,'-')+'.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);closeModal();};}
 function renderFiados(){
   const state=renderFiados.state||(renderFiados.state={search:'',status:'Todos',due:'Todos',page:1,clientId:''});
   const open=data.debts.filter(d=>debtStatusLabel(d)!=='Pago');
@@ -2424,10 +2436,10 @@ function renderFiados(){
       <div class="client-contact-list"><div>${ic('users')} ${esc(formatPhoneBR(selected.phone))}</div><div>CPF/CNPJ: ${esc(selected.document||'-')}</div></div>
       <div class="client-debt-summary"><div class="danger"><small>Total em aberto</small><strong>${money(pendingSum)}</strong></div><div class="danger"><small>Em atraso</small><strong>${money(overdue)}</strong></div><div class="success"><small>A vencer</small><strong>${money(pendingSum-overdue)}</strong></div></div>
       <div class="debt-detail-actions"><button class="btn primary" id="clientNewSale">${ic('cart')} Nova Venda Fiada</button><button class="btn outline" id="clientEdit">${ic('edit')} Editar Cliente</button></div>
-      <h3>Histórico de compras e vencimentos</h3>
+      <button class="btn primary" id="dcDebtPdf">Gerar relatório PDF</button><h3>Histórico de compras e vencimentos</h3>
       <div class="table-wrap"><table class="table debt-table"><thead><tr><th>Compra</th><th>Produtos / descrição</th><th>Vencimento</th><th>Valor</th><th>Saldo</th><th>Status</th><th>Ações</th></tr></thead><tbody>${selectedDebts.map(d=>{
         const sale=saleFor(d),status=debtStatusLabel(d);
-        return `<tr><td>${esc(fmtDate(sale?.date||d.createdAt))}<small class="due-note">${esc(sale?.id?String(sale.id).slice(-8):'Registro manual')}</small></td><td class="debt-products">${esc(debtItems(d))}</td><td>${esc(fmtDate(d.due))}</td><td>${money(d.value)}</td><td><strong>${money(d.balance)}</strong></td><td><span class="debt-status ${debtStatusClass(d)}">${status}</span></td><td><div class="stock-actions">${status!=='Pago'?`<button class="icon-btn" data-pay-debt="${esc(d.id)}" title="Registrar pagamento">${ic('wallet')}</button>`:''}<button class="icon-btn" data-edit-debt="${esc(d.id)}" title="Editar vencimento ou fiado">${ic('edit')}</button>${!d.saleId?`<button class="icon-btn danger" data-del-debt="${esc(d.id)}" title="Excluir fiado manual">${ic('trash')}</button>`:''}</div></td></tr>`;
+        return `<tr><td>${esc(fmtDate(sale?.date||d.createdAt))}<small class="due-note">${esc(sale?.id?String(sale.id).slice(-8):'Registro manual')}</small></td><td class="debt-products">${sale?.lines?.length?sale.lines.map((l,i)=>`<div style="padding:8px 0;border-bottom:1px solid #ddd"><strong>${esc(l.name)}</strong><br>${esc(String(l.qty))} ${esc(l.unit||'')} · ${money(l.price)} · Total ${money(dcLineTotal(l))}<div style="display:flex;flex-wrap:wrap;gap:4px">${['edit','delete','transfer'].map((a,j)=>`<button class="btn outline" data-dc-item="${esc(d.id)}" data-dc-index="${i}" data-dc-action="${a}">${['Editar','Excluir','Transferir'][j]}</button>`).join('')}</div></div>`).join(''):esc(debtItems(d))}</td><td>${esc(fmtDate(d.due))}</td><td>${money(d.value)}</td><td><strong>${money(d.balance)}</strong></td><td><span class="debt-status ${debtStatusClass(d)}">${status}</span></td><td><div class="stock-actions">${status!=='Pago'?`<button class="icon-btn" data-pay-debt="${esc(d.id)}" title="Registrar pagamento">${ic('wallet')}</button>`:''}<button class="icon-btn" data-edit-debt="${esc(d.id)}" title="Editar vencimento ou fiado">${ic('edit')}</button>${!d.saleId?`<button class="icon-btn danger" data-del-debt="${esc(d.id)}" title="Excluir fiado manual">${ic('trash')}</button>`:''}</div></td></tr>`;
       }).join('')||'<tr><td colspan="7">Nenhuma compra registrada.</td></tr>'}</tbody></table></div>
       <h3>Histórico de pagamentos</h3><div class="table-wrap"><table class="table debt-table"><thead><tr><th>Data</th><th>Forma</th><th>Valor</th><th>Observação</th></tr></thead><tbody>${payments.map(p=>`<tr><td>${esc(fmtDate(p.date))}</td><td>${esc(p.method||'-')}</td><td>${money(p.value)}</td><td>${esc(p.obs||'-')}</td></tr>`).join('')||'<tr><td colspan="4">Nenhum pagamento registrado.</td></tr>'}</tbody></table></div>
     </div>`;
@@ -2441,6 +2453,7 @@ function renderFiados(){
   $('#page').innerHTML=kpis+body;
   if($('#newDebt'))$('#newDebt').onclick=()=>location.href='vendas.html';
   if(selected){
+    $('#dcDebtPdf').onclick=()=>dcDebtPdf(selected,selectedDebts);$$('[data-dc-item]').forEach(b=>b.onclick=()=>dcDebtItem(b.dataset.dcItem,Number(b.dataset.dcIndex),b.dataset.dcAction));
     $('#backDebtClients').onclick=()=>{state.clientId='';renderFiados()};
     $('#clientNewSale').onclick=()=>{sessionStorage.setItem('pdv_prefill_client',selected.id);location.href='vendas.html'};
     $('#clientEdit').onclick=()=>clientForm(selected);
@@ -3117,6 +3130,7 @@ async function refreshCloud(manual=false){
 }
 shell();({dashboard:renderDashboard,vendas:renderVendas,estoque:renderEstoque,entradas:renderEntradas,despesas:renderDespesas,fiados:renderFiados,clientes:renderClientes,indicadores:renderIndicadores,relatorios:renderRelatorios,configuracoes:renderConfiguracoes}[page]||renderDashboard)();
 $('#cloudStatus').onclick=()=>refreshCloud(true);
+window.dcBeforeUpdate=async()=>{if(cloudConflict)return false;if(hasPending()||cloudSaving||cloudTimer){await persistNow();}return !hasPending()&&!cloudSaving&&!cloudConflict;};
 // Protect unfinished forms/carts from automatic reloads.
 for(const event of ['input','change','click'])$('#page').addEventListener(event,()=>{userInteracted=true;},true);
 window.addEventListener('focus',()=>refreshCloud());

@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = '2.6.1';
+  const VERSION = '2.7.0';
   let promptEvent = null;
   const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   const panel = document.createElement('aside');
@@ -8,7 +8,7 @@
   const install = document.createElement('button');
   install.type = 'button'; install.textContent = 'Instalar aplicativo';
   const update = document.createElement('button');
-  update.type = 'button'; update.textContent = 'Nova versão disponível'; update.hidden = true;
+  update.type = 'button'; update.textContent = 'Atualizar sistema'; update.hidden = false;
   const close = document.createElement('button');
   close.type = 'button'; close.textContent = '×'; close.setAttribute('aria-label','Ocultar opções do aplicativo');
   panel.append(install, update, close);
@@ -26,7 +26,8 @@
     }
     alert(/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1) ? 'No Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.' : 'Abra o menu do Chrome ou Edge e procure Instalar aplicativo, Instalar página como aplicativo ou Adicionar à tela inicial.');
   };
-  update.onclick = () => { if(confirm('Salve ou finalize qualquer lançamento em andamento antes de atualizar. Recarregar agora?')) location.reload(); };
+  async function refreshApp(){if(!confirm('Finalize lançamentos em andamento antes de atualizar. Campos ainda não salvos serão descartados. Continuar?'))return;update.disabled=true;try{if(window.dcBeforeUpdate&&!(await window.dcBeforeUpdate()))throw Error('Existem dados pendentes ou conflito de sincronização.');if(localStorage.getItem('dchacara_pending_sync_v2')==='1')throw Error('Existem dados pendentes. Sincronize antes.');const r=await fetch(new URL('version.json?check='+Date.now(),document.baseURI),{cache:'no-store'});if(!r.ok)throw Error('Não foi possível consultar a versão.');if('serviceWorker' in navigator){const reg=await navigator.serviceWorker.getRegistration();if(reg)await reg.update();}const u=new URL(location.href);u.searchParams.set('refresh',Date.now());location.replace(u.href);}catch(e){alert('Atualização não concluída: '+e.message);}finally{update.disabled=false;}}
+  update.onclick=refreshApp;const shortcut=document.createElement('button');shortcut.className='btn outline';shortcut.textContent='Atualizar sistema';shortcut.onclick=refreshApp;const attach=()=>{const top=document.querySelector('.topbar');if(top&&!shortcut.isConnected)top.prepend(shortcut);};attach();new MutationObserver(attach).observe(document.body,{childList:true});
   async function checkVersion() {
     if (!navigator.onLine || document.hidden) return;
     try { const r = await fetch(new URL('version.json', document.baseURI), {cache:'no-store'}); if(!r.ok) return; const v = await r.json(); if(typeof v.version==='string' && v.version!==VERSION){update.hidden=false;render();} } catch (_) {}

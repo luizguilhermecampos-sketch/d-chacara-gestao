@@ -1,0 +1,6 @@
+AgroGestão 2.7.0
+Faça backup dos dados em Configurações antes de publicar. Substitua os arquivos do repositório pelos deste ZIP, mantendo a estrutura de pastas. Não é necessária migração SQL: o app usa o payload JSON existente.
+Fiados: editar, excluir ou transferir itens de vendas sem pagamentos; transferência mantém estoque, separa a venda e o fiado para o cliente de destino. PDF de saldo aberto com validade configurável (não muda vencimento). Registros manuais sem produtos continuam no editor original.
+Vendas: histórico por intervalo, inclusão retroativa e edição com adicionar/remover itens. Vendas fiadas com pagamentos não podem ser editadas/excluídas por segurança.
+Atualização: botão de atualização consulta versão, tenta sincronizar e recarrega arquivos sem apagar dados locais. Caso um aparelho ainda carregue a versão anterior, abra o endereço com ?refresh=270 uma vez ou limpe somente o cache do navegador (não os dados do site).
+Validação: sintaxe JS conferida com Node; não foi realizado teste com Supabase real ou aparelho físico. Teste primeiro com registros de exemplo e confira estoque, saldos e sincronização.
