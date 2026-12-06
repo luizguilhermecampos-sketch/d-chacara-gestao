@@ -511,3 +511,28 @@ html body #page .debt-kpis .stock-stat-copy .trend{white-space:normal!important;
 
 /* v2.3.0 */
 .pdv-movement-date{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:12px 0 16px}.pdv-movement-date label{font-weight:700}.pdv-movement-date input{padding:9px 12px;border:1px solid #b9cfc2;border-radius:8px;background:var(--card,#fff);color:inherit;max-width:100%}.pdv-movement-date small{font-size:12px;opacity:.8}.cloud-status{cursor:pointer}.cloud-status.stale{color:#a16207;background:#fef3c7}.cloud-status:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+
+/* =================== v2.8.0 | Aba "Vendas por Produto" =================== */
+html body #page .pp-tabs{display:flex;gap:8px;margin:2px 0 14px;overflow-x:auto;padding-bottom:2px}
+html body #page .pp-tab{
+  flex:0 0 auto;border:1px solid var(--linha-forte);background:#fff;color:var(--mata-2);
+  border-radius:999px;padding:10px 18px;font-weight:700;font-size:13px;cursor:pointer;
+  font-family:var(--fonte-titulo);
+}
+html body #page .pp-tab:hover{border-color:var(--pasto);background:#F7FBF6}
+html body #page .pp-tab.active{background:var(--mata);border-color:var(--mata);color:#fff;box-shadow:0 6px 16px -8px rgba(15,61,43,.6)}
+html body #page .pp-presets{display:flex;flex-wrap:wrap;gap:8px}
+html body #page .pp-preset{
+  border:1px solid var(--linha-forte);background:#fff;color:var(--tinta-2);
+  border-radius:999px;padding:8px 14px;font-weight:700;font-size:12.5px;cursor:pointer;
+}
+html body #page .pp-preset:hover{border-color:var(--pasto)}
+html body #page .pp-preset.active{background:var(--mata);border-color:var(--mata);color:#fff}
+html body #page .pp-filter-grid{grid-template-columns:minmax(280px,1.4fr) repeat(3,minmax(150px,.7fr))}
+html body #page .pp-note{margin:10px 2px 0;font-size:12px;color:var(--suave);line-height:1.5}
+html body #page .pp-table td small{display:block;color:#7b8d84;font-size:10px;margin-top:2px}
+html body #page .pp-table td .btn{white-space:nowrap}
+html body #page .pp-legend>div{justify-content:space-between}
+html body #page .pp-top-grid .analytics-mini-card{min-width:0}
+@media(max-width:1350px){html body #page .pp-filter-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:850px){html body #page .pp-filter-grid{grid-template-columns:1fr}}

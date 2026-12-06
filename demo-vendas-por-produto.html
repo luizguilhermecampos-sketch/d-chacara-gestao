@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#063826">
+<title>D Chácara Empório | Demonstração — Vendas por Produto (v2.8.0)</title>
+<link rel="stylesheet" href="css/pages.css?v=2.8.0">
+<link rel="stylesheet" href="css/mobile.css?v=2.8.0">
+<link rel="stylesheet" href="css/tema.css?v=2.8.0">
+<style>
+  body{font-family:system-ui,sans-serif}
+  .demo-wrap{max-width:1180px;margin:0 auto;padding:18px}
+  .demo-warn{background:#FDF3D7;border:1px solid #F0B429;border-radius:14px;padding:14px 16px;margin-bottom:16px;color:#5c4300}
+  .demo-warn strong{display:block;font-size:15px;margin-bottom:4px}
+</style>
+</head>
+<body>
+<div class="demo-wrap">
+  <div class="demo-warn">
+    <strong>DEMONSTRAÇÃO — dados fictícios (v2.8.0)</strong>
+    Esta página só existe para testar a aba “Vendas por Produto” sem login e sem tocar nos dados reais da loja.
+    Os produtos, vendas e preços aqui são inventados para o teste (demo-data.json). Não está ligada ao menu do sistema.
+    Para abrir: rode <code>python3 -m http.server</code> dentro da pasta da v2.8.0 e acesse <code>demo-vendas-por-produto.html</code>.
+  </div>
+  <div class="card analytics-filter-card">
+    <div class="analytics-filter-grid pp-filter-grid">
+      <label><span>Período</span><div class="pp-presets" id="demoPresets"></div>
+      <div class="analytics-date-range" id="demoCustom" hidden><input id="demoStart" type="date"> <b>→</b> <input id="demoEnd" type="date"></div></label>
+      <label><span>Categoria</span><select id="demoCategory"></select></label>
+      <label><span>Buscar produto</span><input id="demoSearch" type="search" placeholder="Nome do produto"></label>
+      <label><span>Ordenar por</span><select id="demoSort">
+        <option value="qty">Mais vendidos (qtd. fechada)</option>
+        <option value="qtyFraction">Mais vendidos (qtd. fracionada)</option>
+        <option value="revenue">Maior faturamento</option>
+        <option value="name">Nome (A–Z)</option>
+      </select></label>
+    </div>
+  </div>
+  <div id="demoSection"></div>
+  <div id="demoDetail" style="margin-top:16px"></div>
+</div>
+<script src="js/vendas-por-produto.js?v=2.8.0"></script>
+<script>
+(function () {
+  const M = window.AgroVendasPorProduto;
+  const money = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const qtyLabel = (q, u) => `${Number(q || 0).toLocaleString('pt-BR', { maximumFractionDigits: 3 })} ${u || 'un'}`;
+  const horizontalBars = (items, fmt) => {
+    if (!items.length) return '<div class="analytics-empty">Sem dados para o período selecionado.</div>';
+    const max = Math.max(1, ...items.map(x => Number(x.value || 0)));
+    return `<div class="analytics-hbars">${items.map(x => `<div class="analytics-hrow"><div class="analytics-hlabel"><span>${esc(x.label)}</span><b>${fmt(x.value)}</b></div><div class="analytics-track"><span style="--bar:#23854F;width:${Math.max(3, Number(x.value || 0) / max * 100)}%"></span></div>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</div>`).join('')}</div>`;
+  };
+  const helpers = { money, esc, qtyLabel, horizontalBars, icon: () => '' };
+  const state = { preset: 'all', start: '', end: '', category: 'Todas', search: '', sort: 'qty' };
+  let demo = null, agg = null;
+
+  const presets = [['all', 'Todo o período'], ['7', '7 dias'], ['30', '30 dias'], ['90', '90 dias'], ['custom', 'Personalizado']];
+  document.getElementById('demoPresets').innerHTML = presets.map(([v, l]) =>
+    `<button type="button" class="pp-preset ${state.preset === v ? 'active' : ''}" data-preset="${v}">${l}</button>`).join('');
+  document.querySelectorAll('#demoPresets .pp-preset').forEach(b => b.onclick = () => {
+    state.preset = b.dataset.preset;
+    document.querySelectorAll('#demoPresets .pp-preset').forEach(x => x.classList.toggle('active', x === b));
+    document.getElementById('demoCustom').hidden = state.preset !== 'custom';
+    render();
+  });
+  document.getElementById('demoStart').onchange = e => { state.start = e.target.value; render(); };
+  document.getElementById('demoEnd').onchange = e => { state.end = e.target.value; render(); };
+  document.getElementById('demoCategory').onchange = e => { state.category = e.target.value; render(); };
+  document.getElementById('demoSearch').onchange = e => { state.search = e.target.value; render(); };
+  document.getElementById('demoSort').onchange = e => { state.sort = e.target.value; render(); };
+
+  function periodLabel() {
+    if (state.preset === 'all') return 'Todo o período';
+    if (state.preset === 'custom') return `${state.start || 'Início'} a ${state.end || 'hoje'}`;
+    return `Últimos ${state.preset} dias`;
+  }
+  function range() {
+    if (state.preset === 'custom') return { start: state.start, end: state.end };
+    return M.presetToRange(state.preset, '2026-12-05'); // "hoje" fixo p/ o demo bater com demo-data.json
+  }
+  function render() {
+    const r = range();
+    agg = M.aggregateProductSales(demo.sales, demo.products, { start: r.start, end: r.end, category: state.category, search: state.search, sort: state.sort });
+    document.getElementById('demoSection').innerHTML = M.buildProductSalesHtml(agg, { periodLabel: periodLabel() }, helpers);
+    document.getElementById('demoDetail').innerHTML = '';
+    const exp = document.getElementById('ppExport');
+    if (exp) exp.onclick = () => {
+      if (!agg.rows.length) return alert('Não há produtos vendidos para os filtros atuais.');
+      const rows = [['Produto', 'Categoria', 'Qtd. fechada', 'Unidade fechada', 'Qtd. fracionada', 'Nº vendas', 'Faturamento', 'Estoque atual', 'Status'],
+        ...agg.rows.map(x => [x.name, x.category, x.closedQty, x.closedUnit, x.fractionLabel, x.salesCount, x.revenue, x.stockLabel, x.status])];
+      const csv = '﻿' + rows.map(row => row.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+      a.download = 'vendas_por_produto_demo.csv'; a.click();
+    };
+    document.querySelectorAll('[data-pp-detail]').forEach(b => b.onclick = () => {
+      const row = agg.rows.find(x => x.key === b.dataset.ppDetail);
+      if (!row) return;
+      const r2 = range();
+      const hist = M.productSalesHistory(demo.sales, demo.products, row.key, { start: r2.start, end: r2.end });
+      document.getElementById('demoDetail').innerHTML = `<div class="card analytics-report-card"><div class="analytics-report-head"><div><h2>${esc(row.name)}</h2><p>${hist.length} venda(s) no período • ${esc(periodLabel())}</p></div></div>
+      <div class="analytics-table-wrap"><table class="table analytics-table"><thead><tr><th>Data</th><th>Cliente</th><th>Qtd.</th><th>Forma</th><th>Unitário</th><th>Total</th><th>Pagamento</th></tr></thead><tbody>
+      ${hist.map(x => `<tr><td>${esc(String(x.date).slice(0, 10).split('-').reverse().join('/'))}</td><td>${esc(x.client)}</td><td>${esc(qtyLabel(x.qty, x.unit))}</td><td>${esc(x.mode)}</td><td>${money(x.unitPrice)}</td><td>${money(x.total)}</td><td>${esc(x.payment)}</td></tr>`).join('') || '<tr><td colspan="7">Sem vendas neste período.</td></tr>'}
+      </tbody></table></div></div>`;
+      document.getElementById('demoDetail').scrollIntoView({ behavior: 'smooth' });
+    });
+  }
+
+  fetch('demo-data.json').then(r => { if (!r.ok) throw new Error('demo-data.json não encontrado'); return r.json(); }).then(d => {
+    demo = d;
+    const cats = ['Todas', ...new Set(demo.products.map(p => p.category))];
+    document.getElementById('demoCategory').innerHTML = cats.map(c => `<option>${esc(c)}</option>`).join('');
+    render();
+  }).catch(err => {
+    document.getElementById('demoSection').innerHTML = `<div class="card"><div class="analytics-empty">Não foi possível carregar demo-data.json (${esc(err.message)}). Abra esta página por um servidor local — dentro da pasta da v2.8.0, rode: python3 -m http.server — e acesse http://localhost:8000/demo-vendas-por-produto.html</div></div>`;
+  });
+})();
+</script>
+</body>
+</html>

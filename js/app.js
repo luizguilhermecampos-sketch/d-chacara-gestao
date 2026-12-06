@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='2.7.0';
+const APP_VERSION='2.8.0';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
@@ -901,9 +901,7 @@ function editSaleModal(saleId){
   const lineRows=draft.map((line,i)=>`<tr><td>${esc(line.name||'-')}</td><td><div class="edit-sale-qty"><input class="mini-input" data-edit-sale-qty="${i}" type="number" min="${isFractionalUnit(line.unit)?'0.001':'1'}" step="${isFractionalUnit(line.unit)?'0.001':'1'}" value="${Number(line.qty||1)}"><span>${esc(line.unit||'un')}</span></div></td><td><input class="mini-input" data-edit-sale-price="${i}" type="number" min="0" step="0.01" value="${Number(line.price||0)}"></td><td><input class="mini-input" data-edit-sale-discount="${i}" type="number" min="0" step="0.01" value="${Number(line.discount||0)}"></td></tr>`).join('');
   const currentType=sale.paymentType||(String(sale.payment||'').startsWith('Cartão')?'Cartão':sale.payment||'PIX');
   const currentCard=sale.cardType||(/Débito/i.test(sale.payment||'')?'Débito':'Crédito');
-  const existingDebt=saleDebt(sale.id);
-  const existingPaid=existingDebt?debtPaidTotal(existingDebt.id):0;
-  modal(`<h3>Editar venda</h3><p class="modal-subtitle">Ajuste cliente, pagamento e quantidades. O estoque será recalculado automaticamente.${existingPaid>0?` <strong>Esta venda já possui ${money(existingPaid)} recebido(s); o financeiro será reconciliado com o novo total.</strong>`:''}</p><div class="form-grid"><label>Data da venda<input id="editSaleDate" type="date" max="${today()}" value="${esc(String(sale.date||today()).slice(0,10))}" required></label><label>Cliente<select id="editSaleClient"><option value="">Venda sem cliente</option>${data.clients.map(c=>`<option value="${c.id}" ${c.id===sale.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Forma de pagamento<select id="editSalePayment">${['PIX','Cartão','Dinheiro','Boleto','Fiado'].map(x=>`<option ${x===currentType?'selected':''}>${x}</option>`).join('')}</select></label><label id="editSaleCardBox">Tipo do cartão<select id="editSaleCard"><option ${currentCard==='Crédito'?'selected':''}>Crédito</option><option ${currentCard==='Débito'?'selected':''}>Débito</option></select></label><label id="editSaleDueBox">Vencimento<input id="editSaleDue" type="date" value="${saleDebt(sale.id)?.due||new Date(Date.now()+30*86400000).toISOString().slice(0,10)}"></label><label class="full">Observações<input id="editSaleObs" value="${esc(sale.obs||'')}"></label></div><div class="table-wrap"><table class="table"><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor unit.</th><th>Desconto</th></tr></thead><tbody id="dcEditRows">${lineRows}</tbody></table></div><div class="form-grid"><label>Adicionar produto<select id="dcSaleAdd"><option value="">Selecione</option>${data.products.flatMap(p=>productSaleUnits(p).map(u=>`<option value="${esc(p.id)}|${u.mode}">${esc(p.name)} (${esc(u.unit)})</option>`)).join('')}</select></label><button class="btn outline" id="dcSaleAddBtn">Adicionar item</button></div><div class="stock-modal-actions"><button class="btn outline" id="cancelEditSale">Cancelar</button><button class="btn primary" id="saveEditSale">Salvar alterações</button></div>`);
+  modal(`<h3>Editar venda</h3><p class="modal-subtitle">Ajuste cliente, pagamento e quantidades. O estoque será recalculado automaticamente.</p><div class="form-grid"><label>Data da venda<input id="editSaleDate" type="date" max="${today()}" value="${esc(String(sale.date||today()).slice(0,10))}" required></label><label>Cliente<select id="editSaleClient"><option value="">Venda sem cliente</option>${data.clients.map(c=>`<option value="${c.id}" ${c.id===sale.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Forma de pagamento<select id="editSalePayment">${['PIX','Cartão','Dinheiro','Boleto','Fiado'].map(x=>`<option ${x===currentType?'selected':''}>${x}</option>`).join('')}</select></label><label id="editSaleCardBox">Tipo do cartão<select id="editSaleCard"><option ${currentCard==='Crédito'?'selected':''}>Crédito</option><option ${currentCard==='Débito'?'selected':''}>Débito</option></select></label><label id="editSaleDueBox">Vencimento<input id="editSaleDue" type="date" value="${saleDebt(sale.id)?.due||new Date(Date.now()+30*86400000).toISOString().slice(0,10)}"></label><label class="full">Observações<input id="editSaleObs" value="${esc(sale.obs||'')}"></label></div><div class="table-wrap"><table class="table"><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor unit.</th><th>Desconto</th><th>Ações</th></tr></thead><tbody id="dcEditRows">${lineRows}</tbody></table></div><div class="form-grid"><label>Adicionar produto<select id="dcSaleAdd"><option value="">Selecione</option>${data.products.flatMap(p=>productSaleUnits(p).map(u=>`<option value="${esc(p.id)}|${u.mode}">${esc(p.name)} (${esc(u.unit)})</option>`)).join('')}</select></label><button class="btn outline" id="dcSaleAddBtn">Adicionar item</button></div><div class="stock-modal-actions"><button class="btn outline" id="cancelEditSale">Cancelar</button><button class="btn primary" id="saveEditSale">Salvar alterações</button></div>`);
   const addRemove=(row,i)=>{const td=document.createElement('td');const b=document.createElement('button');b.type='button';b.className='btn outline';b.textContent='Remover';b.onclick=()=>{draft[i]=null;row.remove();};td.append(b);row.append(td);};
   [...$('#dcEditRows').rows].forEach(addRemove);
   $('#dcSaleAddBtn').onclick=()=>{const [id,mode]=$('#dcSaleAdd').value.split('|');const p=data.products.find(x=>x.id===id),u=p&&productSaleUnits(p).find(x=>x.mode===mode);if(!u)return toast('Selecione um produto.');const i=draft.length,cost=Number(p.cost||0),size=Number(p.packageSize||0);draft.push({productId:p.id,name:p.name,unit:u.unit,stockMode:u.mode,qty:1,price:u.price,discount:0,photo:p.photo||'',unitCostSnapshot:mode==='fraction'&&size>0?cost/size:cost,packageCostSnapshot:cost,packageSizeSnapshot:size});const row=$('#dcEditRows').insertRow();row.innerHTML=`<td>${esc(p.name)} (${esc(u.unit)})</td><td><input class="mini-input" type="number" step="0.001" data-edit-sale-qty="${i}" value="1"></td><td><input class="mini-input" type="number" step="0.01" data-edit-sale-price="${i}" value="${u.price}"></td><td><input class="mini-input" type="number" step="0.01" data-edit-sale-discount="${i}" value="0"></td>`;addRemove(row,i);};
@@ -1274,7 +1272,6 @@ function renderVendas(){
     if(mode==='fraction'&&desired>Number(initialChoice.available||0)+1e-9){requestOpenPackagesForSale(p.id,desired,commit);return}
     commit();
   };
-  const recentRows=[].map((s,i)=>`<tr><td>${esc(dateBR(String(s.date||'').slice(0,10)))}</td><td>${esc(s.client||'Sem cliente')}</td><td>${s.items||0}</td><td>${money(s.total)}</td><td>${esc(salePaymentLabel(s))}</td><td><div class="sale-row-actions"><button class="icon-btn" data-print-sale="${s.id}" title="Imprimir comprovante">${ic('report')}</button><button class="icon-btn" data-edit-sale="${s.id}" title="Editar">${ic('edit')}</button><button class="icon-btn danger" data-delete-sale="${s.id}" title="Excluir">${ic('trash')}</button></div></td></tr>`).join('');
   $('#page').innerHTML=`<div class="pdv-layout"><section class="pdv-main">
   <div class="pdv-welcome-strip"><div class="pdv-welcome-icon">${ic('cart')}</div><div><span>PAINEL DE ATENDIMENTO</span><h2>Caixa & Vendas</h2><p>Atendimento rápido, controle de estoque e pagamento em um só lugar.</p></div><div class="pdv-welcome-status">F2 Buscar · F4 Finalizar · Esc Fechar busca</div></div>
   <div class="card pdv-toolbar-card">
@@ -1309,12 +1306,12 @@ function renderVendas(){
 <button id="finishSale" class="pdv-finish">${ic('check')} Finalizar venda <kbd>F4</kbd></button><button id="saveBudget" class="pdv-side-action">${ic('report')} Salvar orçamento</button><button id="printReceipt" class="pdv-side-action">${ic('report')} Imprimir comprovante</button></div>
   </aside></div><details class="pdv-history" open><summary>Histórico e movimentações</summary><div class="pdv-secondary">
     <div class="card pdv-today"><div class="pdv-side-title small">${ic('chart')} <h2>Vendas de hoje</h2></div><div class="pdv-today-grid"><div><strong id="todayRevenue">${money(salesToday().reduce((s,x)=>s+Number(x.total||0),0))}</strong><small>Faturamento</small></div><div><strong id="todayCount">${salesToday().length}</strong><small>Vendas realizadas</small></div></div></div>
-    <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Histórico de vendas</h2></div><div class="form-grid"><label>De<input type="date" id="histStart" value="${today()}"></label><label>Até<input type="date" id="histEnd" value="${today()}"></label><button class="btn outline" id="histNew">Adicionar venda na data</button></div><p id="histSummary"></p><div class="pdv-recent-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody id="histRows">${recentRows||`<tr><td colspan="6">Nenhuma venda ainda.</td></tr>`}</tbody></table></div></div>
+    <div class="card pdv-recent"><div class="pdv-side-title small">${ic('report')} <h2>Histórico de vendas</h2></div><div class="form-grid"><label>De<input type="date" id="histStart" value="${today()}"></label><label>Até<input type="date" id="histEnd" value="${today()}"></label><label>Buscar<input type="search" id="histSearch" placeholder="Cliente ou produto..." value=""></label><button class="btn outline" id="histNew">Adicionar venda na data</button></div><div class="pp-presets hist-presets"><button type="button" class="pp-preset" data-hist-preset="today">Hoje</button><button type="button" class="pp-preset" data-hist-preset="7">Últimos 7 dias</button><button type="button" class="pp-preset" data-hist-preset="30">Últimos 30 dias</button><button type="button" class="pp-preset" data-hist-preset="all">Todo o período</button></div><p id="histSummary"></p><div class="pdv-recent-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pgto.</th><th>Ações</th></tr></thead><tbody id="histRows"><tr><td colspan="6">Nenhuma venda ainda.</td></tr></tbody></table></div></div>
   </div></details>`;
-  const history=renderVendas.history||(renderVendas.history={start:today(),end:today()});
-  $('#histStart').value=history.start;$('#histEnd').value=history.end;
-  const drawHistory=()=>{history.start=$('#histStart').value;history.end=$('#histEnd').value;const rows=data.sales.filter(x=>{const d=String(x.date||'').slice(0,10);return (!history.start||d>=history.start)&&(!history.end||d<=history.end)}).sort((a,b)=>String(b.date).localeCompare(String(a.date)));$('#histSummary').textContent=`${rows.length} venda(s) · ${money(rows.reduce((a,x)=>a+Number(x.total||0),0))}`;$('#histRows').innerHTML=rows.map(x=>`<tr><td>${esc(dateBR(String(x.date).slice(0,10)))}</td><td>${esc(x.client||'Sem cliente')}<small style="display:block">${esc((x.lines||[]).map(l=>`${l.qty} ${l.unit||''} ${l.name}`).join(', '))}</small></td><td>${x.items||0}</td><td>${money(x.total)}</td><td>${esc(x.payment)}</td><td><button class="btn outline" data-history-edit="${esc(x.id)}">Editar</button> <button class="btn outline" data-history-delete="${esc(x.id)}">Excluir</button> <button class="btn outline" data-history-print="${esc(x.id)}">Comprovante</button></td></tr>`).join('')||'<tr><td colspan="6">Nenhuma venda no período.</td></tr>';$$('[data-history-edit]').forEach(b=>b.onclick=()=>{if(cart.length&&!confirm('Descartar carrinho em andamento?'))return;editSaleModal(b.dataset.historyEdit)});$$('[data-history-delete]').forEach(b=>b.onclick=()=>{if(cart.length)return toast('Finalize ou limpe o carrinho antes de excluir.');deleteSaleRecord(b.dataset.historyDelete)});$$('[data-history-print]').forEach(b=>b.onclick=()=>printSaleReceipt(data.sales.find(x=>x.id===b.dataset.historyPrint)));};
-  $('#histStart').onchange=drawHistory;$('#histEnd').onchange=drawHistory;$('#histNew').onclick=()=>{if(validMovementDate(history.start)){$('#saleDate').value=history.start;$('#saleDate').dispatchEvent(new Event('change'));$('#productSearch').scrollIntoView({behavior:'smooth'});$('#productSearch').focus()}else toast('Selecione uma data válida.');};drawHistory();
+  const history=renderVendas.history||(renderVendas.history={start:today(),end:today(),search:''});
+  $('#histStart').value=history.start;$('#histEnd').value=history.end;if($('#histSearch'))$('#histSearch').value=history.search||'';
+  const drawHistory=()=>{history.start=$('#histStart').value;history.end=$('#histEnd').value;const term=(history.search||'').trim().toLowerCase();const rows=data.sales.filter(x=>{const d=String(x.date||'').slice(0,10);if((history.start&&d<history.start)||(history.end&&d>history.end))return false;if(term){const hay=`${x.client||''} ${(x.lines||[]).map(l=>l.name||'').join(' ')}`.toLowerCase();if(!hay.includes(term))return false}return true}).sort((a,b)=>String(b.date).localeCompare(String(a.date)));$('#histSummary').textContent=`${rows.length} venda(s) · ${money(rows.reduce((a,x)=>a+Number(x.total||0),0))}`;$('#histRows').innerHTML=rows.map(x=>`<tr><td>${esc(dateBR(String(x.date).slice(0,10)))}</td><td>${esc(x.client||'Sem cliente')}<small style="display:block">${esc((x.lines||[]).map(l=>`${l.qty} ${l.unit||''} ${l.name}`).join(', '))}</small></td><td>${x.items||0}</td><td>${money(x.total)}</td><td>${esc(x.payment)}</td><td><button class="btn outline" data-history-edit="${esc(x.id)}">Editar</button> <button class="btn outline" data-history-delete="${esc(x.id)}">Excluir</button> <button class="btn outline" data-history-print="${esc(x.id)}">Comprovante</button></td></tr>`).join('')||'<tr><td colspan="6">Nenhuma venda no período.</td></tr>';$$('[data-history-edit]').forEach(b=>b.onclick=()=>{if(cart.length&&!confirm('Descartar carrinho em andamento?'))return;editSaleModal(b.dataset.historyEdit)});$$('[data-history-delete]').forEach(b=>b.onclick=()=>{if(cart.length)return toast('Finalize ou limpe o carrinho antes de excluir.');deleteSaleRecord(b.dataset.historyDelete)});$$('[data-history-print]').forEach(b=>b.onclick=()=>printSaleReceipt(data.sales.find(x=>x.id===b.dataset.historyPrint)));};
+  $('#histStart').onchange=drawHistory;$('#histEnd').onchange=drawHistory;const histSearchEl=$('#histSearch');if(histSearchEl)histSearchEl.oninput=()=>{history.search=histSearchEl.value;drawHistory()};$$('[data-hist-preset]').forEach(b=>b.onclick=()=>{const p=b.dataset.histPreset;if(p==='all'){history.start='';history.end='';}else if(p==='today'){history.start=today();history.end=today();}else{const n=Number(p);const s=new Date();s.setDate(s.getDate()-(n-1));history.start=isoDay(s);history.end=today();}$$('#histStart').value=history.start;$('#histEnd').value=history.end;$$('[data-hist-preset]').forEach(x=>x.classList.toggle('active',x===b));drawHistory()});$('#histNew').onclick=()=>{if(validMovementDate(history.start)){$('#saleDate').value=history.start;$('#saleDate').dispatchEvent(new Event('change'));$('#productSearch').scrollIntoView({behavior:'smooth'});$('#productSearch').focus()}else toast('Selecione uma data válida.');};drawHistory();
   $('#addProductBtn').onclick=addProduct;
   const syncQuickUnit=()=>{
     const p=findProduct($('#productSearch').value),sel=$('#quickSaleUnit'),info=$('#quickUnitInfo'),shortcuts=$('#quickFractionShortcuts');
@@ -2614,8 +2611,9 @@ function downloadSalesProfitPdf(sales,start,end,category='Todas',payment='Todos'
 function renderIndicadores(){
   const nowDate=new Date();
   const firstMonth=new Date(nowDate.getFullYear(),nowDate.getMonth(),1).toISOString().slice(0,10);
-  const state=renderIndicadores.state||{start:firstMonth,end:today(),category:'Todas',payment:'Todos',supplier:'Todos'};
+  const state=renderIndicadores.state||{start:firstMonth,end:today(),category:'Todas',payment:'Todos',supplier:'Todos',view:'resumo',ppPreset:'all',ppStart:'',ppEnd:'',ppCategory:'Todas',ppSearch:'',ppSort:'qty'};
   renderIndicadores.state=state;
+  Object.assign(state,{view:state.view||'resumo',ppPreset:state.ppPreset||'all',ppStart:state.ppStart||'',ppEnd:state.ppEnd||'',ppCategory:state.ppCategory||'Todas',ppSearch:state.ppSearch||'',ppSort:state.ppSort||'qty'});
 
   const categories=['Todas',...inventoryCategories()];
   const paymentOptions=['Todos',...new Set(data.sales.map(s=>s.paymentType||(/^Cartão/.test(s.payment||'')?'Cartão':s.payment)).filter(Boolean))];
@@ -2776,7 +2774,27 @@ function renderIndicadores(){
     ...entries.map(e=>[analyticsDate(e.date),'Entrada',e.product||'-',analyticsProduct(e.productId)?.category||'-',e.supplier||'-',e.status||'-',Number(e.qty||0)*Number(e.cost||0)])
   ].sort((a,b)=>String(b[0]).localeCompare(String(a[0])));
 
-  $('#page').innerHTML=`
+  // ===== v2.8.0 | Aba "Vendas por Produto" (dentro de Indicadores) =====
+  // Período padrão: TODO O PERÍODO (escolha do usuário em 05/12/2026).
+  const ppMod=window.AgroVendasPorProduto||null;
+  const ppRange=ppMod?ppMod.presetToRange(state.ppPreset||'all',today()):{start:'',end:''};
+  const ppStart=state.ppPreset==='custom'?(state.ppStart||''):ppRange.start;
+  const ppEnd=state.ppPreset==='custom'?(state.ppEnd||''):ppRange.end;
+  const ppPeriodLabel=state.ppPreset==='all'?'Todo o período':state.ppPreset==='custom'?`${ppStart?dateBR(ppStart):'Início'} a ${ppEnd?dateBR(ppEnd):'hoje'}`:`Últimos ${state.ppPreset} dias`;
+  const ppCategories=['Todas',...inventoryCategories()];
+  const ppAgg=ppMod?ppMod.aggregateProductSales(data.sales,data.products,{start:ppStart,end:ppEnd,category:state.ppCategory||'Todas',search:state.ppSearch||'',sort:state.ppSort||'qty'}):null;
+  const ppSection=ppMod?ppMod.buildProductSalesHtml(ppAgg,{periodLabel:ppPeriodLabel},{money,esc,qtyLabel,icon:ic,horizontalBars:(items,fmt,color)=>analyticsHorizontalBars(items,fmt,color)}):'<div class="card"><div class="analytics-empty">O módulo de Vendas por Produto não foi carregado (js/vendas-por-produto.js). Atualize a página com o botão “Atualizar sistema”.</div></div>';
+  const ppFilterCard=`<div class="card analytics-filter-card pp-filter-card">
+    <div class="analytics-filter-grid pp-filter-grid">
+      <label><span>Período</span><div class="pp-presets" role="group" aria-label="Período">${[['all','Todo o período'],['7','7 dias'],['30','30 dias'],['90','90 dias'],['custom','Personalizado']].map(([v,l])=>`<button type="button" class="pp-preset ${state.ppPreset===v?'active':''}" data-pp-preset="${v}">${l}</button>`).join('')}</div>${state.ppPreset==='custom'?`<div class="analytics-date-range"><input id="ppStart" type="date" value="${esc(ppStart)}"><b>→</b><input id="ppEnd" type="date" value="${esc(ppEnd)}"></div>`:''}</label>
+      <label><span>Categoria</span><select id="ppCategory">${ppCategories.map(x=>`<option ${x===state.ppCategory?'selected':''}>${esc(x)}</option>`).join('')}</select></label>
+      <label><span>Buscar produto</span><input id="ppSearch" type="search" placeholder="Nome ou código do produto" value="${esc(state.ppSearch||'')}"></label>
+      <label><span>Ordenar por</span><select id="ppSort"><option value="qty" ${state.ppSort==='qty'?'selected':''}>Mais vendidos (qtd. fechada)</option><option value="qtyFraction" ${state.ppSort==='qtyFraction'?'selected':''}>Mais vendidos (qtd. fracionada)</option><option value="revenue" ${state.ppSort==='revenue'?'selected':''}>Maior faturamento</option><option value="name" ${state.ppSort==='name'?'selected':''}>Nome (A–Z)</option></select></label>
+    </div>
+    <p class="pp-note">Período padrão: todo o período. A quantidade fechada (un, saco, caixa…) e a fracionada (kg, L, m) são mostradas separadas e nunca somadas.</p>
+  </div>`;
+  const ppTabs=`<div class="pp-tabs" role="tablist" aria-label="Indicadores"><button type="button" role="tab" class="pp-tab ${state.view!=='produtos'?'active':''}" data-pp-view="resumo">Painel geral</button><button type="button" role="tab" class="pp-tab ${state.view==='produtos'?'active':''}" data-pp-view="produtos">Vendas por produto</button></div>`;
+  const resumoHtml=`
   <div class="card analytics-filter-card">
     <div class="analytics-filter-grid">
       <label><span>Período</span><div class="analytics-date-range"><input id="anStart" type="date" value="${state.start}"><b>→</b><input id="anEnd" type="date" value="${state.end}"></div></label>
@@ -2878,10 +2896,14 @@ function renderIndicadores(){
     </div>
     <div class="analytics-table-wrap"><table class="table analytics-table"><thead><tr><th>Data</th><th>Tipo</th><th>Descrição</th><th>Categoria</th><th>Cliente / Fornecedor</th><th>Pagamento / Status</th><th>Valor</th></tr></thead><tbody>${combinedRows.slice(0,12).map(r=>`<tr><td>${esc(dateBR(r[0]))}</td><td><span class="analytics-type ${r[1].toLowerCase()}">${esc(r[1])}</span></td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${esc(r[5])}</td><td class="${Number(r[6])<0?'analytics-negative':''}"><strong>${money(Math.abs(Number(r[6]||0)))}</strong></td></tr>`).join('')||`<tr><td colspan="7"><div class="analytics-empty">Sem movimentações para o período.</div></td></tr>`}</tbody></table></div>
   </div>`;
+  $('#page').innerHTML = state.view==='produtos' ? (ppTabs + ppFilterCard + ppSection) : (ppTabs + resumoHtml);
 
-  const apply=()=>{renderIndicadores.state={start:$('#anStart').value,end:$('#anEnd').value,category:$('#anCategory').value,payment:$('#anPayment').value,supplier:$('#anSupplier').value};renderIndicadores()};
+  const apply=()=>{renderIndicadores.state={...renderIndicadores.state,start:$('#anStart').value,end:$('#anEnd').value,category:$('#anCategory').value,payment:$('#anPayment').value,supplier:$('#anSupplier').value};renderIndicadores()};
+  // Abas: existem nas duas visões.
+  $$('[data-pp-view]').forEach(b=>b.onclick=()=>{renderIndicadores.state={...renderIndicadores.state,view:b.dataset.ppView};renderIndicadores()});
+  if(state.view!=='produtos'){
   $('#anStart').onchange=apply;$('#anEnd').onchange=apply;$('#anCategory').onchange=apply;$('#anPayment').onchange=apply;$('#anSupplier').onchange=apply;
-  $('#anClear').onclick=()=>{renderIndicadores.state={start:firstMonth,end:today(),category:'Todas',payment:'Todos',supplier:'Todos'};renderIndicadores()};
+  $('#anClear').onclick=()=>{renderIndicadores.state={...renderIndicadores.state,start:firstMonth,end:today(),category:'Todas',payment:'Todos',supplier:'Todos'};renderIndicadores()};
   $('#anExport').onclick=()=>exportAnalyticsCSV(combinedRows);
   $('#salesPdfTop').onclick=()=>downloadSalesProfitPdf(filteredSales,state.start,state.end,state.category,state.payment);
   $('#salesProfitPdf').onclick=()=>downloadSalesProfitPdf(filteredSales,state.start,state.end,state.category,state.payment);
@@ -2890,6 +2912,33 @@ function renderIndicadores(){
   $('#exportExpenses').onclick=()=>downloadCSV('relatorio_despesas.csv',['Data','Categoria','Descrição','Fornecedor','Pagamento','Valor','Status'],expenses.map(e=>[e.date,e.category,e.description,e.supplier,e.payment,e.value,e.status]));
   $('#exportDebts').onclick=()=>downloadCSV('relatorio_fiados.csv',['Cliente','Descrição','Valor','Saldo','Vencimento','Status'],data.debts.map(d=>[clientName(d.clientId),d.description,d.value,d.balance,d.due,debtStatus(d)]));
   $('#printAnalytics').onclick=()=>window.print();
+  } else {
+    // ===== v2.8.0 | Ligações da aba Vendas por Produto =====
+    $$('[data-pp-preset]').forEach(b=>b.onclick=()=>{renderIndicadores.state={...renderIndicadores.state,ppPreset:b.dataset.ppPreset};renderIndicadores()});
+    const ppStartEl=$('#ppStart'), ppEndEl=$('#ppEnd');
+    if(ppStartEl)ppStartEl.onchange=()=>{renderIndicadores.state={...renderIndicadores.state,ppStart:ppStartEl.value,ppEnd:($('#ppEnd')||{}).value||state.ppEnd};renderIndicadores()};
+    if(ppEndEl)ppEndEl.onchange=()=>{renderIndicadores.state={...renderIndicadores.state,ppStart:($('#ppStart')||{}).value||state.ppStart,ppEnd:ppEndEl.value};renderIndicadores()};
+    $('#ppCategory').onchange=e=>{renderIndicadores.state={...renderIndicadores.state,ppCategory:e.target.value};renderIndicadores()};
+    $('#ppSort').onchange=e=>{renderIndicadores.state={...renderIndicadores.state,ppSort:e.target.value};renderIndicadores()};
+    const ppSearchEl=$('#ppSearch');
+    if(ppSearchEl){ppSearchEl.onchange=()=>{renderIndicadores.state={...renderIndicadores.state,ppSearch:ppSearchEl.value};renderIndicadores()};ppSearchEl.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();renderIndicadores.state={...renderIndicadores.state,ppSearch:ppSearchEl.value};renderIndicadores()}};}
+    const ppExportBtn=$('#ppExport');
+    if(ppExportBtn)ppExportBtn.onclick=()=>{
+      if(!ppAgg||!ppAgg.rows.length)return toast('Não há produtos vendidos para os filtros atuais.');
+      downloadCSV('vendas_por_produto.csv',['Produto','Categoria','Qtd. fechada','Unidade fechada','Qtd. fracionada','Nº vendas','Faturamento','Estoque atual','Status'],ppAgg.rows.map(r=>[r.name,r.category,r.closedQty,r.closedUnit,r.fractionLabel,r.salesCount,r.revenue,r.stockLabel,r.status]));
+    };
+    $$('[data-pp-detail]').forEach(b=>b.onclick=()=>{
+      const key=b.dataset.ppDetail;
+      const row=ppAgg?ppAgg.rows.find(r=>r.key===key):null;
+      if(!row)return toast('Produto não encontrado.');
+      const hist=ppMod?ppMod.productSalesHistory(data.sales,data.products,key,{start:ppStart,end:ppEnd}):[];
+      modal(`<h3>${esc(row.name)}</h3><p class="modal-subtitle">${esc(row.category)} • ${esc(ppPeriodLabel)} • ${hist.length} venda(s) no período.</p>
+      <div class="sales-profit-summary"><div><small>Qtd. fechada</small><strong>${esc(qtyLabel(row.closedQty,row.closedUnit))}</strong></div><div><small>Qtd. fracionada</small><strong>${esc(row.fractionLabel)}</strong></div><div><small>Faturamento</small><strong>${money(row.revenue)}</strong></div><div><small>Estoque atual</small><strong>${esc(row.stockLabel)}</strong></div></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Data</th><th>Cliente</th><th>Qtd.</th><th>Forma</th><th>Unitário</th><th>Total</th><th>Pagamento</th></tr></thead><tbody>
+      ${hist.map(x=>`<tr><td>${esc(dateBR(String(x.date).slice(0,10)))}</td><td>${esc(x.client)}</td><td>${esc(qtyLabel(x.qty,x.unit))}</td><td>${esc(x.mode)}</td><td>${money(x.unitPrice)}</td><td>${money(x.total)}</td><td>${esc(x.payment)}</td></tr>`).join('')||`<tr><td colspan="7"><div class="analytics-empty">Sem vendas deste produto no período.</div></td></tr>`}
+      </tbody></table></div>`);
+    });
+  }
 }
 function renderRelatorios(){renderIndicadores()}
 

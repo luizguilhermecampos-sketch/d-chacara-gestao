@@ -1,1 +1,12 @@
 .dc-pwa-panel{position:fixed;right:12px;bottom:calc(90px + env(safe-area-inset-bottom,0px));z-index:800;display:flex;align-items:center;gap:5px;max-width:calc(100vw - 24px);font:600 13px system-ui;background:#063826;color:#fff;padding:5px;border-radius:10px;box-shadow:0 3px 14px #0003}.dc-pwa-panel[hidden],.dc-pwa-panel button[hidden]{display:none!important}.dc-pwa-panel button{font:inherit;color:inherit;background:transparent;border:0;padding:9px;cursor:pointer;border-radius:6px}.dc-pwa-panel button:focus-visible{outline:2px solid #fff}.dc-pwa-panel button:hover{background:#ffffff20}@media(min-width:900px){.dc-pwa-panel{bottom:18px;right:18px}}@media(display-mode:standalone){.dc-pwa-panel{bottom:calc(90px + env(safe-area-inset-bottom,0px))}}
+
+/* v2.8.0 — Aviso de nova versão (não existia sinal visível antes: o botão
+   "Atualizar sistema" já era sempre visível, sem dizer que havia versão nova). */
+.dc-update-banner{position:fixed;left:12px;right:12px;top:12px;z-index:950;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#063826;color:#fff;padding:12px 14px;border-radius:14px;box-shadow:0 12px 32px rgba(0,0,0,.28);font:600 13px/1.45 system-ui}
+.dc-update-banner[hidden]{display:none!important}
+.dc-update-banner strong{font-weight:800}
+.dc-update-banner .dc-update-go{background:#F0B429;color:#063826;border:0;border-radius:10px;padding:10px 16px;font:800 13px system-ui;cursor:pointer}
+.dc-update-banner .dc-update-later{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.45);border-radius:10px;padding:10px 12px;font:700 13px system-ui;cursor:pointer}
+.dc-update-banner .dc-update-go:focus-visible,.dc-update-banner .dc-update-later:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.dc-updated-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:950;background:#063826;color:#fff;border-left:5px solid #F0B429;padding:12px 18px;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.28);font:700 13px system-ui;max-width:calc(100vw - 32px)}
+.dc-pwa-panel .has-update{background:#F0B429!important;color:#063826!important;font-weight:800!important}
