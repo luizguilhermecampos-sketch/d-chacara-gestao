@@ -5,12 +5,12 @@
    guardou dados de negócio no Cache Storage (dados ficam no localStorage e
    no Supabase), então nada do usuário é perdido. Sem internet, continua sem
    funcionamento offline: abre a página "Sem conexão". */
-const SW_VERSION = '2.8.0';
+const SW_VERSION = '2.8.1';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil((async () => {
   if ('caches' in self) {
     const keys = await caches.keys();
-    await Promise.all(keys.map(k => caches.delete(k)));
+    await Promise.all(keys.filter(k => /d.?ch[aá]cara|agrogest[aã]o/i.test(k)).map(k => caches.delete(k)));
   }
   await self.clients.claim();
 })()));
