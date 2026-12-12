@@ -1,5 +1,5 @@
 (async()=>{
-const APP_VERSION='2.8.0';
+const APP_VERSION='2.8.1';
 console.info(`[D Chácara] AgroGestão v${APP_VERSION}`);
 const sb=window.dchacaraSupabase;
 if(!sb){document.body.innerHTML='<p style="padding:30px;font-family:sans-serif">Falha ao carregar o Supabase.</p>';return}
@@ -173,6 +173,40 @@ async function pushCloudState(force=false){
 }
 function queueCloudSave(){clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>{cloudTimer=null;pushCloudState(false);},180);}
 const save=()=>{if(saveLocalCache(true))queueCloudSave();else if(document.querySelector('#toast'))toast('Não foi possível guardar a alteração no cache. Confira a sincronização antes de sair.');};
+
+// Consulta a nuvem antes de confirmar uma venda, sem apagar lançamentos pendentes.
+async function prepareSaleCloud(){
+  if(refreshBusy||cloudSaving||cloudTimer||hasPending()){
+    toast('Sincronização em andamento ou pendente. Confira o indicador antes de concluir a venda.');
+    return false;
+  }
+  refreshBusy=true;
+  const revision=localRevision;
+  try{
+    const {data:row,error}=await sb.from('app_state').select('payload,updated_at').eq('id','main').maybeSingle();
+    if(error)throw error;
+    if(!row?.updated_at||!Array.isArray(row.payload?.products)||!Array.isArray(row.payload?.sales))throw Error('Estado remoto inválido.');
+    if(hasPending()||cloudSaving||cloudTimer||localRevision!==revision){
+      toast('Há alterações pendentes. Sincronize antes de concluir a venda.');
+      return false;
+    }
+    if(row.updated_at!==cloudVersion||!cloudReady||cloudConflict){
+      data={...structuredClone(blank),...row.payload};
+      normalizeInventoryData();
+      cloudVersion=row.updated_at;
+      localStorage.setItem(VERSION_KEY,cloudVersion);
+      cloudConflict=false;conflictToastShown=false;
+      if(!saveLocalCache(false))throw Error('Falha ao atualizar cópia local.');
+    }
+    cloudReady=true;cloudStatus='online';lastCloudCheck=new Date();updateCloudBadge();
+    return true;
+  }catch(err){
+    console.warn('Verificação antes da venda:',err);
+    cloudStatus='offline';updateCloudBadge();
+    toast('Não foi possível confirmar os dados no Supabase. O carrinho foi preservado.');
+    return false;
+  }finally{refreshBusy=false;}
+}
 
 async function persistNow(force=false){
   clearTimeout(cloudTimer);
@@ -1382,12 +1416,20 @@ function renderVendas(){
     if(payment==='Fiado'&&(!$('#fiadoDue').value||$('#fiadoDue').value<$('#saleDate').value))return toast('Informe o vencimento do fiado.');
 
     if(payment==='Dinheiro'&&Number($('#received').value||0)+0.005<grandTotal())return toast('Informe um valor recebido suficiente ou use Valor exato.');
-    if(!confirm(`Confirmar venda de ${money(grandTotal())} via ${payment}?`))return;
-    const snapshot=structuredClone(data);
+    let snapshot=null;
     const oldHtml=finishBtn?.innerHTML||'';
     if(finishBtn){finishBtn.disabled=true;finishBtn.innerHTML=`${ic('clock')} Salvando venda...`;}
 
     try{
+      if(!await prepareSaleCloud())return;
+      if(!cart.length)return toast('Adicione pelo menos um produto.');
+      if(cart.some(x=>!data.products.some(p=>p.id===x.id)))return toast('Um produto não existe mais no estoque. Revise o carrinho.');
+      if(selectedClient&&!data.clients.some(c=>c.id===selectedClient))return toast('Cliente não encontrado nos dados atualizados.');
+      if(payment==='Dinheiro'&&Number($('#received').value||0)+0.005<grandTotal())return toast('Informe um valor recebido suficiente.');
+      if(payment==='Fiado'&&(!selectedClient||!$('#fiadoDue').value||$('#fiadoDue').value<$('#saleDate').value))return toast('Revise o cliente e o vencimento do fiado.');
+      if(!validMovementDate($('#saleDate').value))return toast('Informe uma data válida.');
+      if(!confirm(`Confirmar venda de ${money(grandTotal())} via ${payment}?`))return;
+      snapshot=structuredClone(data);
       const stockLines=cart.map(x=>({productId:x.id,qty:x.qty,unit:x.unit,stockMode:x.stockMode}));
       const stockApplied=applySaleStock(stockLines);
       if(!stockApplied.ok){
@@ -1423,8 +1465,7 @@ function renderVendas(){
       setTimeout(()=>renderVendas(),350);
     }catch(err){
       console.error('Erro ao finalizar venda:',err);
-      data=snapshot;
-      saveLocalCache();
+      if(snapshot){data=snapshot;saveLocalCache();}
       toast('Venda não concluída: ocorreu um erro inesperado. Tente novamente.');
     }finally{
       if(finishBtn&&document.body.contains(finishBtn)){finishBtn.disabled=false;finishBtn.innerHTML=oldHtml;}
@@ -3179,7 +3220,15 @@ async function refreshCloud(manual=false){
 }
 shell();({dashboard:renderDashboard,vendas:renderVendas,estoque:renderEstoque,entradas:renderEntradas,despesas:renderDespesas,fiados:renderFiados,clientes:renderClientes,indicadores:renderIndicadores,relatorios:renderRelatorios,configuracoes:renderConfiguracoes}[page]||renderDashboard)();
 $('#cloudStatus').onclick=()=>refreshCloud(true);
-window.dcBeforeUpdate=async()=>{if(cloudConflict)return false;if(hasPending()||cloudSaving||cloudTimer){await persistNow();}return !hasPending()&&!cloudSaving&&!cloudConflict;};
+window.dcBeforeUpdate=async()=>{
+  if(cloudConflict||refreshBusy||cloudSaving)return false;
+  if(hasPending()){
+    if(!cloudReady||localStorage.getItem(OWNER_KEY)!==tabOwner)return false;
+    clearTimeout(cloudTimer);cloudTimer=null;
+    await pushCloudState();
+  }
+  return !hasPending()&&!cloudSaving&&!cloudTimer&&!cloudConflict;
+};
 // Protect unfinished forms/carts from automatic reloads.
 for(const event of ['input','change','click'])$('#page').addEventListener(event,()=>{userInteracted=true;},true);
 window.addEventListener('focus',()=>refreshCloud());

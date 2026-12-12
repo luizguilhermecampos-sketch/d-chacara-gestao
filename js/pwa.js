@@ -37,7 +37,7 @@
      network-only; sem internet, abre a página "Sem conexão".
    ============================================================ */
 (() => {
-  const VERSION = '2.8.0';
+  const VERSION = '2.8.1';
   const UPDATED_FLAG = 'dc_updated_to_v2';
   let promptEvent = null;
   let serviceReg = null;
@@ -134,21 +134,23 @@
     if (!confirm('Finalize lançamentos em andamento antes de atualizar. Campos ainda não salvos serão descartados. Continuar?')) return;
     updateBtn.disabled = true; bannerGo.disabled = true;
     try {
+      if (document.body.dataset.page && !window.dcBeforeUpdate) throw Error('Aguarde o carregamento do sistema.');
       if (window.dcBeforeUpdate && !(await window.dcBeforeUpdate())) throw Error('Existem dados pendentes ou conflito de sincronização.');
       if (localStorage.getItem('dchacara_pending_sync_v2') === '1') throw Error('Existem dados pendentes. Sincronize antes.');
       const remote = await fetchRemoteVersion();
       if (!remote) throw Error('Não foi possível consultar a versão.');
-      if (remote === VERSION) { alert(`Você já está na versão mais recente (v${VERSION}). Não é preciso limpar o cache.`); return; }
+      // Recarrega também na mesma versão para recuperar falhas locais.
       // 1) pede ao navegador para buscar um service worker novo, se houver
       if (serviceReg) { try { await serviceReg.update(); } catch (_) {} }
       // 2) se o SW novo já baixou e está esperando, ativa ele agora
       if (serviceReg && serviceReg.waiting) {
+        const activated = waitForController(5000);
         serviceReg.waiting.postMessage('SKIP_WAITING');
-        await waitForController(5000);
+        await activated;
       }
       // 3) limpa o Cache Storage (o app não guarda dados de negócio lá)
       if ('caches' in window) {
-        try { const keys = await caches.keys(); await Promise.all(keys.map(k => caches.delete(k))); } catch (_) {}
+        try { const keys = await caches.keys(); await Promise.all(keys.filter(k => /d.?ch[aá]cara|agrogest[aã]o/i.test(k)).map(k => caches.delete(k))); } catch (_) {}
       }
       // 4) marca a versão esperada e recarrega sem usar cache de navegação
       try { sessionStorage.setItem(UPDATED_FLAG, remote); } catch (_) {}
@@ -164,7 +166,12 @@
   updateBtn.onclick = refreshApp;
   const shortcut = document.createElement('button');
   shortcut.className = 'btn outline'; shortcut.textContent = 'Atualizar sistema'; shortcut.onclick = refreshApp;
-  const attach = () => { const top = document.querySelector('.topbar'); if (top && !shortcut.isConnected) top.prepend(shortcut); };
+  const attach = () => {
+    if (!banner.isConnected) document.body.append(banner);
+    if (!panel.isConnected) document.body.append(panel);
+    const top = document.querySelector('.topbar');
+    if (top && !shortcut.isConnected) top.prepend(shortcut);
+  };
   attach();
   new MutationObserver(attach).observe(document.body, { childList: true });
 
@@ -186,6 +193,7 @@
   }
   document.addEventListener('visibilitychange', checkVersion);
   window.addEventListener('online', checkVersion);
+  window.addEventListener('focus', checkVersion);
   setInterval(checkVersion, 60000);
   checkVersion();
   showUpdatedNotice();
